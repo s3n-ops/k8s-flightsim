@@ -63,6 +63,14 @@ destroys or replaces state:
 Read-only commands (`just status`, `just verify`, `kubectl get`,
 `terraform plan`, `virsh list`) need no confirmation.
 
+An Argo CD refresh after a merge to the GitOps repository needs no
+confirmation either. It makes Argo CD read the repository now instead of
+at its next poll, and changes nothing else:
+
+```bash
+kubectl -n argocd annotate application <name> argocd.argoproj.io/refresh=normal --overwrite
+```
+
 ## Understand Before Improving
 
 - **Blast radius:** If a change touches more than 3 files or changes the

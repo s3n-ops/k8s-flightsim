@@ -44,6 +44,9 @@
   roles:
     - worker
 
+- name: Lab access
+  import_playbook: kubeconfig.yml
+
 - name: Verify cluster
   hosts: control_plane[0]
   become: true

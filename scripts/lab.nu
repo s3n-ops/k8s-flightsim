@@ -1,7 +1,7 @@
 # Shared helpers for the lab scripts. Import with `use`, do not run.
 #
 # Settings can be overridden with environment variables:
-# LIBVIRT_URI, PREFIX, SSH_USER, KUBECONFIG, FLIGHTSIM_DATA_DIR.
+# LIBVIRT_URI, PREFIX, SSH_USER, FLIGHTSIM_DATA_DIR.
 
 export const LAB_ROOT = (path self | path dirname | path dirname)
 export const INVENTORY_FILE_PATH = ($LAB_ROOT | path join "ansible" "inventory.yml")
@@ -40,8 +40,10 @@ export def display-path [path: string]: nothing -> string {
     } else { $path }
 }
 
+# The lab scripts write to the cluster, so they always use the operator
+# kubeconfig, whatever KUBECONFIG points to in the calling shell.
 export-env {
-    $env.KUBECONFIG = ($env.KUBECONFIG? | default (data-dir | path join "kubeconfig"))
+    $env.KUBECONFIG = (data-dir | path join "kubeconfig-operator")
 }
 
 # libvirt connection URI.
@@ -336,6 +338,21 @@ export def node-run [node: string, command: string]: nothing -> string {
         }
     }
     $result.stdout
+}
+
+# Applies the RBAC of the lab groups with admin.conf on the first control
+# plane node. A snapshot taken before the RBAC existed lacks it, and the
+# lab kubeconfigs have no rights there until it is applied again.
+export def apply-lab-rbac []: nothing -> nothing {
+    let node = (control-plane-domains | first | node-name $in)
+    let result = (
+        open --raw ($LAB_ROOT | path join "ansible" "roles" "lab_access" "files" "rbac.yaml")
+        | ^ssh ...$SSH_OPTIONS $"(ssh-user)@(node-ip $node)" "sudo kubectl --kubeconfig /etc/kubernetes/admin.conf apply -f -"
+        | complete
+    )
+    if $result.exit_code != 0 {
+        error make --unspanned {msg: $"($node): applying the lab RBAC failed: ($result.stderr | str trim)"}
+    }
 }
 
 # Interactive SSH session, or a command with output on the terminal.

@@ -19,6 +19,17 @@ kube_vip_interface: enp1s0
 
 # First control plane node runs `kubeadm init`, the others join.
 first_control_plane: "{{ groups['control_plane'] | first }}"
+# Break-glass account, stays on the control plane nodes.
 admin_kubeconfig: /etc/kubernetes/admin.conf
-# Written to the workstation. just sets KUBECONFIG to the XDG data directory.
-local_kubeconfig: "{{ lookup('env', 'KUBECONFIG') | default(lookup('env', 'HOME') ~ '/.local/share/k8s-flightsim/kubeconfig', true) }}"
+
+# Lab kubeconfigs on the workstation (role lab_access). Kubernetes cannot
+# revoke a client certificate, so it gets a short lifetime instead.
+local_data_dir: "{{ lookup('env', 'FLIGHTSIM_DATA_DIR') | default(lookup('env', 'HOME') ~ '/.local/share/k8s-flightsim', true) }}"
+lab_access_validity: 720h
+lab_access_kubeconfigs:
+  - user: lab-operator
+    group: lab:operators
+    file: kubeconfig-operator
+  - user: lab-viewer
+    group: lab:viewers
+    file: kubeconfig

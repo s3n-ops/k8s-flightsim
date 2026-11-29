@@ -9,7 +9,9 @@ data_dir := env("FLIGHTSIM_DATA_DIR", env("XDG_DATA_HOME", home_directory() / ".
 host_vars := config_dir / "host.tfvars"
 
 export FLIGHTSIM_DATA_DIR := data_dir
-export KUBECONFIG := data_dir / "kubeconfig"
+# Recipes write to the cluster and use the operator kubeconfig. Your shell
+# uses the viewer one, see the recipe kubeconfig.
+export KUBECONFIG := data_dir / "kubeconfig-operator"
 
 # Local checkout of the GitOps repository
 gitops := justfile_directory() / ".." / "k8s-flightsim-gitops"
@@ -83,11 +85,14 @@ secrets:
 argocd:
     kubectl apply --server-side --force-conflicts -k '{{ gitops }}/bootstrap/argocd'
     kubectl -n argocd rollout status deployment argocd-server --timeout=300s
+    nu scripts/secrets.nu argocd
+    # The built-in admin is disabled, its initial password is of no use.
+    kubectl -n argocd delete secret argocd-initial-admin-secret --ignore-not-found
     kubectl apply -f '{{ gitops }}/bootstrap/root.yaml'
 
-# Initial Argo CD admin password
-argocd-password:
-    @kubectl -n argocd get secret argocd-initial-admin-secret -o json | from json | get data.password | decode base64 | decode
+# Argo CD password of an account: operator (default) or viewer, created by just secrets
+argocd-password account="operator":
+    @open --raw '{{ data_dir }}/secrets/argocd-{{ account }}-password' | str trim
 
 # Miniflux admin password (user admin), created by just secrets
 miniflux-password:
@@ -178,9 +183,13 @@ usage:
     virsh -c qemu:///system pool-info k8s-flightsim | lines | where {|line| $line =~ 'Capacity|Allocation|Available' } | str join "\n"
     virsh -c qemu:///system vol-list k8s-flightsim --details | lines | enumerate | where {|row| $row.index < 2 or $row.item =~ 'qcow2|raw' } | get item | str join "\n"
 
-# Path of the kubeconfig (bash: export KUBECONFIG=$(just kubeconfig))
-kubeconfig:
-    @print '{{ KUBECONFIG }}'
+# Path of a kubeconfig: viewer (default, read only) or operator
+kubeconfig role="viewer":
+    @match '{{ role }}' { "viewer" => { print '{{ data_dir / "kubeconfig" }}' }, "operator" => { print '{{ KUBECONFIG }}' }, _ => { error make --unspanned {msg: "role must be viewer or operator"} } }
+
+# New lab kubeconfigs, valid for 30 days, and the RBAC of the lab groups
+kubeconfig-renew:
+    cd ansible; ansible-playbook kubeconfig.yml
 
 # Terraform falls back to defaults without host settings and would move the
 # pool. Refuse instead.
@@ -196,5 +205,5 @@ upgrade to="":
 check:
     cd terraform; terraform fmt -check -recursive; terraform init -input=false -backend=false | ignore; terraform validate
     if (which tflint | is-not-empty) { ^tflint --chdir=terraform --format=compact } else if ($env.CI? == "true") { error make --unspanned {msg: "tflint is required in CI"} } else { print "tflint not installed, skipped" }
-    cd ansible; ansible-lint site.yml upgrade.yml
+    cd ansible; ansible-lint site.yml upgrade.yml kubeconfig.yml
     nu scripts/check.nu

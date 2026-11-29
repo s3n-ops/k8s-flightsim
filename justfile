@@ -47,11 +47,14 @@ bootstrap:
 # Full build, then a "base" snapshot of the bare cluster
 up: infra bootstrap (snapshot "base")
 
-# Destroy everything, snapshots included
+# Destroy everything, snapshots included, asks first
 down: _host-vars
+    # One question before the first step: an answer of no or Ctrl+C at a
+    # later prompt would leave the VMs without snapshots and backup target.
+    use scripts/lab.nu; if not (lab confirm "Delete all VMs, their snapshots and the lab network? Backups and ~/.local/share/k8s-flightsim stay.") { error make --unspanned {msg: "cancelled, nothing was changed"} }
     nu scripts/backup.nu target-stop
     nu scripts/snapshot.nu purge
-    cd terraform; terraform destroy -var-file='{{ host_vars }}'
+    cd terraform; terraform destroy -auto-approve -var-file='{{ host_vars }}'
 
 # down + up
 rebuild: down up

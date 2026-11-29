@@ -9,8 +9,8 @@ purpose, fix it, verify it, roll back to a snapshot and repeat.
 [Terraform](https://developer.hashicorp.com/terraform) creates six VMs on
 libvirt. [Ansible](https://docs.ansible.com) installs a kubeadm cluster
 with three control plane nodes and three workers. Argo CD deploys the
-platform, monitoring with alerts and a service level objective (SLO),
-and a sample application from a separate GitOps repository,
+platform, monitoring with alerts, logs and a service level objective
+(SLO), and a sample application from a separate GitOps repository,
 [k8s-flightsim-gitops](https://github.com/s3n-ops/k8s-flightsim-gitops).
 [just](https://github.com/casey/just) manages the lab: build, snapshots,
 scenarios and backups. You work with the cluster through `kubectl` and
@@ -18,6 +18,17 @@ the web UIs.
 
 The cluster is stock Kubernetes: kubeadm on Ubuntu, with containerd and
 Calico.
+
+## What it covers
+
+| Area | In this lab |
+|---|---|
+| Cluster | kubeadm with three control plane nodes and stacked etcd, three workers, kube-vip, Calico ([Topology](#topology)) |
+| GitOps | Argo CD HA, app of apps with sync waves, Renovate for version updates ([GitOps](#gitops)) |
+| Access and security | Viewer and operator kubeconfigs, Argo CD accounts, Pod Security Admission, NetworkPolicies, a two-tier lab PKI, no secrets in git ([Access and security](#access-and-security)) |
+| Observability | Prometheus, Grafana, Alertmanager with ntfy, logs with Fluent Bit and Loki, an SLO with burn-rate alerts ([Observability](#observability)) |
+| Backup and recovery | VM snapshots, Velero with Kopia, PostgreSQL with Barman and point-in-time restore, encrypted etcd and PKI archives ([Backup and recovery](#backup-and-recovery)) |
+| Practice | Scenarios that break the cluster on purpose, `just verify`, runbooks with diagnosis and fix ([Scenarios](#scenarios)) |
 
 ## Topology
 
@@ -214,6 +225,56 @@ just down               # delete everything, snapshots included
 
 `just` without arguments lists all recipes.
 
+### Web UIs
+
+| UI | URL | Login |
+|---|---|---|
+| Argo CD | <https://argocd.k8s-flightsim.internal> | `operator`, password from `just argocd-password`; `viewer`, password from `just argocd-password viewer` |
+| Miniflux | <https://miniflux.k8s-flightsim.internal> | `admin`, password from `just miniflux-password` |
+| Grafana | <https://grafana.k8s-flightsim.internal> | `admin`, password from `just grafana-password` |
+| ntfy | <https://ntfy.k8s-flightsim.internal/k8s-flightsim-alerts> | none |
+
+All four run behind Envoy Gateway with certificates from the lab CA. After
+`just pki trust`, browsers that use the updated trust stores show no
+certificate warning. There is no Kubernetes Dashboard. Use `kubectl` and
+`just status` instead. `kubectl` reads only, unless you switch to the
+operator kubeconfig, see [Access and security](#access-and-security).
+
+```mermaid
+flowchart LR
+    browser["Browser"]
+    vip["kube-vip<br/>10.17.3.100"]
+    gateway["Envoy Gateway<br/>Gateway gateway/lab"]
+    argocd["argocd-server"]
+    miniflux["Miniflux"]
+    grafana["Grafana<br/>Prometheus, Alertmanager"]
+    ntfy["ntfy<br/>alerts"]
+    db["CloudNativePG<br/>Cluster miniflux-db"]
+    storage["local-path<br/>StorageClass"]
+
+    browser -- "*.k8s-flightsim.internal" --> vip --> gateway
+    gateway -- "HTTPRoute argocd" --> argocd
+    gateway -- "HTTPRoute miniflux" --> miniflux --> db --> storage
+    gateway -- "HTTPRoute grafana" --> grafana
+    gateway -- "HTTPRoute ntfy" --> ntfy
+```
+
+### Command line
+
+```bash
+kubectl -n argocd get applications          # SYNC and HEALTH per Application
+kubectl -n argocd describe application miniflux
+kubectl -n miniflux get clusters.postgresql.cnpg.io,pods
+```
+
+With the optional [Argo CD CLI](https://argo-cd.readthedocs.io/en/stable/cli_installation/):
+
+```bash
+argocd login argocd.k8s-flightsim.internal --grpc-web --username operator --password "$(just argocd-password)"
+argocd app list
+argocd app sync miniflux
+```
+
 ## Scenarios
 
 | ID | Type | Level | Topic | Runbook |
@@ -231,7 +292,254 @@ task (Problem) instead of a symptom.
 [`scenarios/README.md`](scenarios/README.md) describes
 the types, the layout of a scenario and how to add one.
 
-## Snapshots
+## GitOps
+
+The desired state of the cluster lives in the
+[k8s-flightsim-gitops](https://github.com/s3n-ops/k8s-flightsim-gitops)
+repository. It holds only manifests. Argo CD runs in HA mode and applies
+them as an app of apps, in sync waves that wait for each Application to
+become healthy. `just argocd` installs Argo CD from the local checkout in
+`../k8s-flightsim-gitops`.
+
+```mermaid
+flowchart LR
+    branch["Branch"]
+    pr["Pull request<br/>check validate"]
+    github["main<br/>k8s-flightsim-gitops"]
+    install["just argocd"]
+    argocd["Argo CD HA<br/>Application root"]
+
+    subgraph waves["Applications in sync-wave order"]
+        direction TB
+        w10["wave -10<br/>local-path-provisioner"] --> w8["wave -8<br/>cert-manager"]
+        w8 --> w7["wave -7<br/>cert-manager-issuers,<br/>kube-prometheus-stack"]
+        w7 --> w6["wave -6<br/>envoy-gateway, loki,<br/>blackbox-exporter"]
+        w6 --> w5["wave -5<br/>cloudnative-pg, fluent-bit"] --> w4["wave -4<br/>gateway, barman-cloud"]
+        w4 --> w3["wave -3<br/>velero, alerting,<br/>dashboards"] --> w0["wave 0<br/>miniflux"]
+    end
+
+    branch --> pr -- "squash merge" --> github
+    install -- "installs" --> argocd
+    github -- "watched by" --> argocd -- "syncs" --> waves
+```
+
+Changes reach `main` only through pull requests that pass the `validate`
+check and are squash merged. The
+[README of the GitOps repository](https://github.com/s3n-ops/k8s-flightsim-gitops#readme)
+describes the Applications, their projects and sources.
+
+[Renovate](https://docs.renovatebot.com) opens a pull request in the GitOps
+repository when a new version of a chart, an image or an action is at
+least 14 days old. Nothing merges on its own.
+
+## Access and security
+
+The cluster limits what people and pods may do, uses its own CA for
+HTTPS, and keeps credentials out of git.
+
+### Access with two kubeconfigs
+
+Daily work only reads. The kubeconfig that `just kubeconfig` prints
+belongs to the group `lab:viewers`, which reads everything except
+Secrets. Writing takes a deliberate step: the operator kubeconfig of the
+group `lab:operators`, which is cluster-admin. A `kubectl delete` in the
+wrong shell then fails instead of changing the cluster. This is the
+principle of least privilege.
+
+The kubeconfigs hold client certificates from `kubeadm kubeconfig user`,
+because single sign-on would need an identity provider as a new
+dependency. Kubernetes cannot revoke a client certificate, so they are
+valid for 30 days only. After that, `kubectl` fails to authenticate, and
+`just kubeconfig-renew` issues new ones. `admin.conf` stays on the
+control plane nodes as the break-glass account:
+`just ssh cp1`, then `sudo kubectl --kubeconfig /etc/kubernetes/admin.conf`.
+
+Argo CD has the local accounts `operator` and `viewer`. The built-in
+`admin` is disabled. `just secrets` creates their passwords.
+
+Snapshots taken before this setup lack its RBAC, so `just reset` applies
+it again.
+
+### Pod Security and network policies
+
+Every namespace that Argo CD creates enforces a Pod Security level:
+`restricted` where the pods allow it, `privileged` for node-exporter,
+Fluent Bit, the Velero node agent and the local-path helper pods. In
+`miniflux` and `monitoring`, NetworkPolicies deny all incoming
+connections except the ones the pods need. The
+[README of the GitOps repository](https://github.com/s3n-ops/k8s-flightsim-gitops#security)
+lists the levels and the allowed connections.
+
+### Certificates
+
+The lab runs its own two-tier PKI, like an internal company CA:
+
+```mermaid
+flowchart LR
+    subgraph host["Workstation"]
+        root["Root CA, 10 years<br/>key encrypted with age"]
+        inter["Intermediate CA, 1 year"]
+        trust["Host trust stores"]
+    end
+    subgraph cluster["Cluster"]
+        secret["Secret<br/>cert-manager/lab-intermediate-ca"]
+        issuer["ClusterIssuer lab-ca"]
+        certs["Certificates, 90 days<br/>one per hostname"]
+        gateway["Gateway gateway/lab"]
+    end
+
+    root -- "signs" --> inter
+    root -- "just pki trust" --> trust
+    inter -- "just secrets" --> secret --> issuer -- "issues" --> certs --> gateway
+```
+
+| CA | Lifetime | Key | Name constraints |
+|---|---|---|---|
+| Root | 10 years[^root] | on the host only, encrypted with age | `k8s-flightsim.internal`, no IP addresses |
+| Intermediate | 1 year | on the host and in the cluster (cert-manager) | same |
+| Server certificates | 90 days, renewed by cert-manager | in the cluster | one per hostname, no wildcard |
+
+[^root]: Ten years is the default root lifetime of common CA tools such as
+    mkcert and smallstep step-ca. A production PKI keeps the root key
+    differently: offline in a hardware security module, used only
+    in a documented key ceremony, with revocation published as CRL or OCSP.
+    The lab keeps the key encrypted on the workstation and publishes no
+    revocation.
+
+The root key never reaches the cluster. If the cluster is compromised,
+only the intermediate CA is lost. Rotate it, and the host keeps trusting
+the root. The name constraints limit both CAs to names under
+`k8s-flightsim.internal`. A certificate for any other domain or for an IP
+address fails validation, even though the root is in the host trust store.
+
+`just pki init` encrypts the root key with
+[age](https://age-encryption.org) to the recipients in
+`~/.config/k8s-flightsim/pki.toml` (age or SSH public keys, inline or as a
+recipients file). Only the holder of a matching identity can sign a new
+intermediate. The identity can live in a file, in a password manager or on
+a YubiKey (`age-plugin-yubikey`). Without recipients, `just pki init` asks
+for a passphrase instead. The decrypted root key stays in memory and is
+never written to disk.
+
+```bash
+just pki init                  # root and intermediate CA
+just pki                       # status: expiry, constraints, chain check
+just pki rotate-intermediate   # yearly, decrypts the root key with your identity
+just pki trust                 # trust the root CA on this host
+just pki untrust               # remove it again
+```
+
+`just pki trust` and `just pki untrust` hand the work to
+[mkcert](https://github.com/FiloSottile/mkcert). Its README lists the
+[trust stores it updates](https://github.com/FiloSottile/mkcert#supported-root-stores).
+mkcert only gets a copy of the root certificate, never a key, so it cannot
+issue certificates of its own.
+
+> [!IMPORTANT]
+> Keep the age identity or the passphrase safe. Without it, a new
+> intermediate needs a new root, and every host has to trust the new root.
+
+### No secrets in git
+
+The repositories hold no secrets, not even encrypted ones. `just secrets`
+generates credentials on the host and creates them in the cluster. A
+rebuilt cluster gets the same credentials. The keys that encrypt the
+backups exist only on the host, see
+[Files outside the repository](#files-outside-the-repository).
+
+## Observability
+
+[kube-prometheus-stack](https://github.com/prometheus-community/helm-charts/tree/main/charts/kube-prometheus-stack)
+runs Prometheus, Alertmanager and Grafana in the namespace `monitoring`.
+Prometheus scrapes the nodes, the control plane, Argo CD, cert-manager,
+Envoy Gateway, CloudNativePG, Velero, Loki and Fluent Bit.
+Grafana shows the dashboards of the chart for Kubernetes, the nodes and
+etcd, plus dashboards for CloudNativePG, Envoy Gateway and the Miniflux
+SLO.
+
+[Fluent Bit](https://fluentbit.io) runs on every node and sends the
+container logs and the journal of kubelet and containerd to
+[Loki](https://grafana.com/oss/loki/). Loki keeps them for 7 days. The
+logs of a pod stay available after the pod is gone. In Grafana, open
+Explore, choose the data source Loki and query by label:
+
+```
+{namespace="miniflux"}                       all Miniflux and database pods
+{namespace="miniflux", container="postgres"}  PostgreSQL only
+{job="journal", unit="kubelet.service"}       kubelet on every node
+```
+
+```mermaid
+flowchart LR
+    targets["Nodes, control plane,<br/>platform components"]
+    blackbox["blackbox-exporter<br/>probes Miniflux and DNS"]
+    prometheus["Prometheus<br/>rules, 7 days of data"]
+    alertmanager["Alertmanager"]
+    ntfy["ntfy<br/>topic k8s-flightsim-alerts"]
+    grafana["Grafana<br/>dashboards, Explore"]
+    fluentbit["Fluent Bit on every node<br/>container logs, journal"]
+    loki["Loki<br/>7 days of logs"]
+
+    targets -- "scrape" --> prometheus
+    blackbox -- "scrape" --> prometheus
+    prometheus -- "alerts" --> alertmanager -- "webhook" --> ntfy
+    grafana -- "queries" --> prometheus
+    fluentbit -- "push" --> loki
+    grafana -- "queries" --> loki
+```
+
+### Alerts
+
+Alertmanager delivers every alert to [ntfy](https://ntfy.sh), a push
+service that runs in the cluster. Open
+<https://ntfy.k8s-flightsim.internal/k8s-flightsim-alerts> to see them.
+Nothing leaves the lab. The `Watchdog` alert always fires. It shows that
+Prometheus evaluates its rules and reaches Alertmanager. The lab does not
+deliver it to ntfy.
+
+The chart brings the common rules for Kubernetes, nodes and etcd. The lab
+adds its own, each with a link to its runbook:
+
+| Alert | Fires when | Runbook |
+|---|---|---|
+| `VeleroBackupTooOld`, `VeleroBackupFailed` | the daily backup is overdue or failed | [backup-failing](docs/runbooks/backup-failing.md) |
+| `CNPGBaseBackupTooOld`, `CNPGWALArchivingFailing` | the database backup is overdue or WAL archiving fails | [backup-failing](docs/runbooks/backup-failing.md) |
+| `CertificateNotReady`, `CertificateExpiringSoon` | a certificate has not been ready for 15 minutes or expires in less than 14 days | [certificate-expiring](docs/runbooks/certificate-expiring.md) |
+| `FluentBitOutputFailing` | Fluent Bit cannot send logs to Loki for ten minutes | [logs-missing](docs/runbooks/logs-missing.md) |
+| `CoreDNSResolutionFailing` | CoreDNS does not resolve a Service name for two minutes | [coredns-misconfig](docs/runbooks/coredns-misconfig.md) |
+| `MinifluxErrorBudgetBurn*` | Miniflux uses its error budget too fast | [slo-burn](docs/runbooks/slo-burn.md) |
+
+### Service level objective
+
+Every 30 seconds, blackbox-exporter requests
+`https://miniflux.k8s-flightsim.internal/healthcheck`: through DNS, the
+Envoy proxies of the Gateway and Miniflux to its database, with a check
+of the certificate against the lab CA. The probe runs in the cluster.
+kube-proxy delivers its requests to the Gateway VIP inside the cluster,
+so the path from the host to the VIP (kube-vip) is not part of the
+measurement. `/healthcheck` answers only while Miniflux reaches
+PostgreSQL. It does not render pages or fetch feeds.
+
+The SLO is 99.5 % successful probes over 28 days. The alerts follow the
+multiwindow, multi-burn-rate pattern of the
+[Google SRE Workbook](https://sre.google/workbook/alerting-on-slos/).
+A fast burn of the error budget is critical, a slow burn is a warning.
+
+### Alerts in scenarios
+
+A scenario names the alerts its fault should raise. `just verify`
+reports whether Prometheus raised them and whether they have cleared, so
+each drill also tests the monitoring. See
+[scenarios/README.md](scenarios/README.md).
+
+```bash
+just grafana-password                               # Grafana login, user admin
+kubectl -n monitoring get prometheusrules,probes    # rules and probes of the lab
+```
+
+## Backup and recovery
+
+### Snapshots
 
 A snapshot saves the disks of all six VMs at one point in time. A scenario
 starts from a known state, and `just reset` undoes it.
@@ -310,7 +618,7 @@ Terraform needs the state edit because the provider does not read the
 memory back from libvirt. A revert restores the memory a snapshot was
 taken with, so `platform` is taken again. `base` keeps the old memory.
 
-## Backups
+### Backups
 
 Snapshots roll back the whole lab. Backups protect what runs in the
 cluster. [Velero](https://velero.io) saves the Kubernetes objects of all
@@ -404,7 +712,9 @@ CloudNativePG backs up the database instead. It copies every
 an S3 endpoint, bucket `cnpg`. Every six hours it takes a base backup.
 Backups are kept for 7 days. `just backup` starts a base backup first,
 then the Velero backup. A restore creates a new database cluster from
-these backups, at any point in time within the 7 days.
+these backups, at any point in time within the 7 days. The runbook
+[database-pitr](docs/runbooks/database-pitr.md) shows the steps and how
+to verify the result.
 
 `just backup` also saves the control plane state: an etcd snapshot and
 `/etc/kubernetes/pki` (the cluster CAs and the service account key) of a
@@ -425,251 +735,9 @@ The Kopia repository is encrypted with `velero-repo-password`. A rebuilt
 cluster can restore the old backups only with the same password, which
 `just secrets` takes from `~/.local/share/k8s-flightsim/secrets/`.
 
-## Monitoring
+## Configuration
 
-[kube-prometheus-stack](https://github.com/prometheus-community/helm-charts/tree/main/charts/kube-prometheus-stack)
-runs Prometheus, Alertmanager and Grafana in the namespace `monitoring`.
-Prometheus scrapes the nodes, the control plane, Argo CD, cert-manager,
-Envoy Gateway, CloudNativePG, Velero, Loki and Fluent Bit.
-Grafana shows the dashboards of the chart for Kubernetes, the nodes and
-etcd, plus dashboards for CloudNativePG, Envoy Gateway and the Miniflux
-SLO.
-
-[Fluent Bit](https://fluentbit.io) runs on every node and sends the
-container logs and the journal of kubelet and containerd to
-[Loki](https://grafana.com/oss/loki/). Loki keeps them for 7 days. The
-logs of a pod stay available after the pod is gone. In Grafana, open
-Explore, choose the data source Loki and query by label:
-
-```
-{namespace="miniflux"}                       all Miniflux and database pods
-{namespace="miniflux", container="postgres"}  PostgreSQL only
-{job="journal", unit="kubelet.service"}       kubelet on every node
-```
-
-```mermaid
-flowchart LR
-    targets["Nodes, control plane,<br/>platform components"]
-    blackbox["blackbox-exporter<br/>probes Miniflux and DNS"]
-    prometheus["Prometheus<br/>rules, 7 days of data"]
-    alertmanager["Alertmanager"]
-    ntfy["ntfy<br/>topic k8s-flightsim-alerts"]
-    grafana["Grafana<br/>dashboards, Explore"]
-    fluentbit["Fluent Bit on every node<br/>container logs, journal"]
-    loki["Loki<br/>7 days of logs"]
-
-    targets -- "scrape" --> prometheus
-    blackbox -- "scrape" --> prometheus
-    prometheus -- "alerts" --> alertmanager -- "webhook" --> ntfy
-    grafana -- "queries" --> prometheus
-    fluentbit -- "push" --> loki
-    grafana -- "queries" --> loki
-```
-
-### Alerts
-
-Alertmanager delivers every alert to [ntfy](https://ntfy.sh), a push
-service that runs in the cluster. Open
-<https://ntfy.k8s-flightsim.internal/k8s-flightsim-alerts> to see them.
-Nothing leaves the lab. The `Watchdog` alert always fires. It shows that
-Prometheus evaluates its rules and reaches Alertmanager. The lab does not
-deliver it to ntfy.
-
-The chart brings the common rules for Kubernetes, nodes and etcd. The lab
-adds its own, each with a link to its runbook:
-
-| Alert | Fires when | Runbook |
-|---|---|---|
-| `VeleroBackupTooOld`, `VeleroBackupFailed` | the daily backup is overdue or failed | [backup-failing](docs/runbooks/backup-failing.md) |
-| `CNPGBaseBackupTooOld`, `CNPGWALArchivingFailing` | the database backup is overdue or WAL archiving fails | [backup-failing](docs/runbooks/backup-failing.md) |
-| `CertificateNotReady`, `CertificateExpiringSoon` | a certificate has not been ready for 15 minutes or expires in less than 14 days | [certificate-expiring](docs/runbooks/certificate-expiring.md) |
-| `FluentBitOutputFailing` | Fluent Bit cannot send logs to Loki for ten minutes | [logs-missing](docs/runbooks/logs-missing.md) |
-| `CoreDNSResolutionFailing` | CoreDNS does not resolve a Service name for two minutes | [coredns-misconfig](docs/runbooks/coredns-misconfig.md) |
-| `MinifluxErrorBudgetBurn*` | Miniflux uses its error budget too fast | [slo-burn](docs/runbooks/slo-burn.md) |
-
-### Service level objective
-
-Every 30 seconds, blackbox-exporter requests
-`https://miniflux.k8s-flightsim.internal/healthcheck`: through DNS, the
-Envoy proxies of the Gateway and Miniflux to its database, with a check
-of the certificate against the lab CA. The probe runs in the cluster.
-kube-proxy delivers its requests to the Gateway VIP inside the cluster,
-so the path from the host to the VIP (kube-vip) is not part of the
-measurement. `/healthcheck` answers only while Miniflux reaches
-PostgreSQL. It does not render pages or fetch feeds.
-
-The SLO is 99.5 % successful probes over 28 days. The alerts follow the
-multiwindow, multi-burn-rate pattern of the
-[Google SRE Workbook](https://sre.google/workbook/alerting-on-slos/).
-A fast burn of the error budget is critical, a slow burn is a warning.
-
-### Alerts in scenarios
-
-A scenario names the alerts its fault should raise. `just verify`
-reports whether Prometheus raised them and whether they have cleared, so
-each drill also tests the monitoring. See
-[scenarios/README.md](scenarios/README.md).
-
-```bash
-just grafana-password                               # Grafana login, user admin
-kubectl -n monitoring get prometheusrules,probes    # rules and probes of the lab
-```
-
-## Certificates
-
-The lab runs its own two-tier PKI, like an internal company CA:
-
-```mermaid
-flowchart LR
-    subgraph host["Workstation"]
-        root["Root CA, 10 years<br/>key encrypted with age"]
-        inter["Intermediate CA, 1 year"]
-        trust["Host trust stores"]
-    end
-    subgraph cluster["Cluster"]
-        secret["Secret<br/>cert-manager/lab-intermediate-ca"]
-        issuer["ClusterIssuer lab-ca"]
-        certs["Certificates, 90 days<br/>one per hostname"]
-        gateway["Gateway gateway/lab"]
-    end
-
-    root -- "signs" --> inter
-    root -- "just pki trust" --> trust
-    inter -- "just secrets" --> secret --> issuer -- "issues" --> certs --> gateway
-```
-
-| CA | Lifetime | Key | Name constraints |
-|---|---|---|---|
-| Root | 10 years[^root] | on the host only, encrypted with age | `k8s-flightsim.internal`, no IP addresses |
-| Intermediate | 1 year | on the host and in the cluster (cert-manager) | same |
-| Server certificates | 90 days, renewed by cert-manager | in the cluster | one per hostname, no wildcard |
-
-[^root]: Ten years is the default root lifetime of common CA tools such as
-    mkcert and smallstep step-ca. A production PKI keeps the root key
-    differently: offline in a hardware security module, used only
-    in a documented key ceremony, with revocation published as CRL or OCSP.
-    The lab keeps the key encrypted on the workstation and publishes no
-    revocation.
-
-The root key never reaches the cluster. If the cluster is compromised,
-only the intermediate CA is lost. Rotate it, and the host keeps trusting
-the root. The name constraints limit both CAs to names under
-`k8s-flightsim.internal`. A certificate for any other domain or for an IP
-address fails validation, even though the root is in the host trust store.
-
-`just pki init` encrypts the root key with
-[age](https://age-encryption.org) to the recipients in
-`~/.config/k8s-flightsim/pki.toml` (age or SSH public keys, inline or as a
-recipients file). Only the holder of a matching identity can sign a new
-intermediate. The identity can live in a file, in a password manager or on
-a YubiKey (`age-plugin-yubikey`). Without recipients, `just pki init` asks
-for a passphrase instead. The decrypted root key stays in memory and is
-never written to disk.
-
-```bash
-just pki init                  # root and intermediate CA
-just pki                       # status: expiry, constraints, chain check
-just pki rotate-intermediate   # yearly, decrypts the root key with your identity
-just pki trust                 # trust the root CA on this host
-just pki untrust               # remove it again
-```
-
-`just pki trust` and `just pki untrust` hand the work to
-[mkcert](https://github.com/FiloSottile/mkcert). Its README lists the
-[trust stores it updates](https://github.com/FiloSottile/mkcert#supported-root-stores).
-mkcert only gets a copy of the root certificate, never a key, so it cannot
-issue certificates of its own.
-
-> [!IMPORTANT]
-> Keep the age identity or the passphrase safe. Without it, a new
-> intermediate needs a new root, and every host has to trust the new root.
-
-## GitOps
-
-The desired state of the cluster lives in the
-[k8s-flightsim-gitops](https://github.com/s3n-ops/k8s-flightsim-gitops)
-repository. It holds only manifests. Argo CD runs in HA mode and applies
-them as an app of apps, in sync waves that wait for each Application to
-become healthy. `just argocd` installs Argo CD from the local checkout in
-`../k8s-flightsim-gitops`.
-
-```mermaid
-flowchart LR
-    branch["Branch"]
-    pr["Pull request<br/>check validate"]
-    github["main<br/>k8s-flightsim-gitops"]
-    install["just argocd"]
-    argocd["Argo CD HA<br/>Application root"]
-
-    subgraph waves["Applications in sync-wave order"]
-        direction TB
-        w10["wave -10<br/>local-path-provisioner"] --> w8["wave -8<br/>cert-manager"]
-        w8 --> w7["wave -7<br/>cert-manager-issuers,<br/>kube-prometheus-stack"]
-        w7 --> w6["wave -6<br/>envoy-gateway,<br/>blackbox-exporter"]
-        w6 --> w5["wave -5<br/>cloudnative-pg"] --> w4["wave -4<br/>gateway, barman-cloud"]
-        w4 --> w3["wave -3<br/>velero, alerting,<br/>dashboards"] --> w0["wave 0<br/>miniflux"]
-    end
-
-    branch --> pr -- "squash merge" --> github
-    install -- "installs" --> argocd
-    github -- "watched by" --> argocd -- "syncs" --> waves
-```
-
-Changes reach `main` only through pull requests that pass the `validate`
-check and are squash merged. The
-[README of the GitOps repository](https://github.com/s3n-ops/k8s-flightsim-gitops#readme)
-describes the Applications, their projects and sources.
-
-### Web UIs
-
-| UI | URL | Login |
-|---|---|---|
-| Argo CD | <https://argocd.k8s-flightsim.internal> | `operator`, password from `just argocd-password`; `viewer`, password from `just argocd-password viewer` |
-| Miniflux | <https://miniflux.k8s-flightsim.internal> | `admin`, password from `just miniflux-password` |
-| Grafana | <https://grafana.k8s-flightsim.internal> | `admin`, password from `just grafana-password` |
-| ntfy | <https://ntfy.k8s-flightsim.internal/k8s-flightsim-alerts> | none |
-
-All four run behind Envoy Gateway with certificates from the lab CA. After
-`just pki trust`, browsers that use the updated trust stores show no
-certificate warning. There is no Kubernetes Dashboard. Use `kubectl` and
-`just status` instead.
-
-```mermaid
-flowchart LR
-    browser["Browser"]
-    vip["kube-vip<br/>10.17.3.100"]
-    gateway["Envoy Gateway<br/>Gateway gateway/lab"]
-    argocd["argocd-server"]
-    miniflux["Miniflux"]
-    grafana["Grafana<br/>Prometheus, Alertmanager"]
-    ntfy["ntfy<br/>alerts"]
-    db["CloudNativePG<br/>Cluster miniflux-db"]
-    storage["local-path<br/>StorageClass"]
-
-    browser -- "*.k8s-flightsim.internal" --> vip --> gateway
-    gateway -- "HTTPRoute argocd" --> argocd
-    gateway -- "HTTPRoute miniflux" --> miniflux --> db --> storage
-    gateway -- "HTTPRoute grafana" --> grafana
-    gateway -- "HTTPRoute ntfy" --> ntfy
-```
-
-### Command line
-
-```bash
-kubectl -n argocd get applications          # SYNC and HEALTH per Application
-kubectl -n argocd describe application miniflux
-kubectl -n miniflux get clusters.postgresql.cnpg.io,pods
-```
-
-With the optional [Argo CD CLI](https://argo-cd.readthedocs.io/en/stable/cli_installation/):
-
-```bash
-argocd login argocd.k8s-flightsim.internal --grpc-web --username operator --password "$(just argocd-password)"
-argocd app list
-argocd app sync miniflux
-```
-
-## Files outside the repository
+### Files outside the repository
 
 Nothing host-specific or secret lives in the working tree. The lab follows
 the XDG base directories: settings in `~/.config`, credentials in
@@ -732,7 +800,7 @@ Otherwise `XDG_CONFIG_HOME` and `XDG_DATA_HOME` apply.
 > In production these keys live in a secrets manager with its own backup,
 > access control and rotation, not in files on a workstation.
 
-### Local settings
+#### Local settings
 
 Local changes belong in `~/.config/k8s-flightsim/`, never in the working
 tree, so `git pull` never conflicts with them.
@@ -754,7 +822,7 @@ version.
 > the backup endpoint and the domain as fixed values. Changing them breaks
 > HTTPS access and backups unless the GitOps repository changes as well.
 
-## Slow disks
+### Slow disks
 
 etcd calls `fsync` on every write. On a slow pool disk (consumer SATA SSD,
 disk encryption) leader leases expire under load, and control plane pods
@@ -767,17 +835,6 @@ guest flushes at once.
 > recovery. Never use it in production. Without the setting, the lab keeps
 > the safe libvirt default.
 
-## Layout
-
-```
-conf/          Skeletons for the host settings
-terraform/     libvirt: network, DNS, volumes, VMs, cloud-init, Ansible inventory
-ansible/       kubeadm cluster with HA control plane, upgrade reference solution
-scripts/       Nushell: snapshots, scenario runner, SSH, PKI, Secrets, checks
-scenarios/     Break and verify
-docs/runbooks/ Problem and solution
-```
-
 ## Development
 
 ```bash
@@ -787,6 +844,17 @@ just check   # Terraform fmt, validate and TFLint, ansible-lint, Nushell parse c
 The same recipe runs in CI on every pull request. `main` changes only
 through squash-merged pull requests, see
 [`GITHUB_RELEASE_POLICY.md`](GITHUB_RELEASE_POLICY.md).
+
+### Layout
+
+```
+conf/          Skeletons for the host settings
+terraform/     libvirt: network, DNS, volumes, VMs, cloud-init, Ansible inventory
+ansible/       kubeadm cluster with HA control plane, upgrade reference solution
+scripts/       Nushell: snapshots, scenario runner, SSH, PKI, Secrets, checks
+scenarios/     Break and verify
+docs/runbooks/ Problem and solution
+```
 
 ## Design
 
@@ -822,29 +890,6 @@ A snapshot of running VMs would need memory images and would capture the
 three etcd members at slightly different moments. With the cluster shut
 down, all nodes share one consistent state.
 
-### Access with two kubeconfigs
-
-Daily work only reads. The kubeconfig that `just kubeconfig` prints
-belongs to the group `lab:viewers`, which reads everything except
-Secrets. Writing takes a deliberate step: the operator kubeconfig of the
-group `lab:operators`, which is cluster-admin. A `kubectl delete` in the
-wrong shell then fails instead of changing the cluster. This is the
-principle of least privilege.
-
-The kubeconfigs hold client certificates from `kubeadm kubeconfig user`,
-because single sign-on would need an identity provider as a new
-dependency. Kubernetes cannot revoke a client certificate, so they are
-valid for 30 days only. After that, `kubectl` fails to authenticate, and
-`just kubeconfig-renew` issues new ones. `admin.conf` stays on the
-control plane nodes as the break-glass account:
-`just ssh cp1`, then `sudo kubectl --kubeconfig /etc/kubernetes/admin.conf`.
-
-Argo CD has the local accounts `operator` and `viewer`. The built-in
-`admin` is disabled. `just secrets` creates their passwords.
-
-Snapshots taken before this setup lack its RBAC, so `just reset` applies
-it again.
-
 ### Backup target outside the cluster
 
 A backup must not share a failure domain with what it protects. If the
@@ -862,12 +907,6 @@ fail, no alert reaches ntfy, and nothing reports the silence.
 Prometheus keeps 7 days of metrics, at most 4 GB. local-path volumes
 report no usage to the kubelet, so a full database volume shows up as a
 full node disk (`NodeFilesystemSpaceFillingUp`), not as a full volume.
-
-### No secrets in git
-
-The repositories hold no secrets, not even encrypted ones. `just secrets`
-generates credentials on the host and creates them in the cluster. A
-rebuilt cluster gets the same credentials.
 
 ### A lab domain with its own CA
 

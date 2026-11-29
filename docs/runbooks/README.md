@@ -18,6 +18,7 @@ shows which runbooks have a scenario that reproduces the problem.
 | [Miniflux burns its error budget](slo-burn.md) | Workload | none yet |
 | [A certificate is not ready or expires soon](certificate-expiring.md) | Network | none yet |
 | [Logs are missing in Loki](logs-missing.md) | Monitoring | none yet |
+| [Restore the database to a point in time](database-pitr.md) | Backup | none yet |
 
 The Fix steps write to the cluster. Use the operator kubeconfig for them:
 `export KUBECONFIG="$(just kubeconfig operator)"`.

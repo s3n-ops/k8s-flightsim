@@ -221,29 +221,32 @@ argocd app sync miniflux
 ## Topology
 
 ```mermaid
-flowchart TB
-    host["Workstation<br/>just, kubectl, Terraform, Ansible"]
-    apivip["API VIP 10.17.3.10<br/>api.k8s-flightsim.internal"]
-    gwvip["Gateway VIP 10.17.3.100<br/>*.k8s-flightsim.internal"]
+%%{init: {"flowchart": {"wrappingWidth": 260}}}%%
+flowchart LR
+    host["Workstation<br/>just, kubectl,<br/>Terraform, Ansible"]
 
     subgraph net["libvirt network k8s-flightsim, 10.17.3.0/24"]
-        subgraph workers["Workers, Envoy proxies"]
-            w1["w1 .21"]
-            w2["w2 .22"]
-            w3["w3 .23"]
-        end
+        apivip["API VIP .10<br/>api.k8s-flightsim.internal"]
+        gwvip["Gateway VIP .100<br/>*.k8s-flightsim.internal"]
         subgraph cp["Control plane, stacked etcd, kube-vip"]
+            direction TB
             cp1["cp1 .11<br/>etcd, API server"]
             cp2["cp2 .12<br/>etcd, API server"]
             cp3["cp3 .13<br/>etcd, API server"]
+            cp1 ~~~ cp2 ~~~ cp3
+        end
+        subgraph workers["Workers, Envoy proxies"]
+            direction TB
+            w1["w1 .21"]
+            w2["w2 .22"]
+            w3["w3 .23"]
+            w1 ~~~ w2 ~~~ w3
         end
     end
 
     host --> apivip & gwvip
     apivip --> cp
     gwvip --> workers
-    cp1 ~~~ cp2 ~~~ cp3
-    w1 ~~~ w2 ~~~ w3
 ```
 
 [kube-vip](https://kube-vip.io) runs on the control plane nodes and

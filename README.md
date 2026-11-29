@@ -441,6 +441,7 @@ adds its own, each with a link to its runbook:
 |---|---|---|
 | `VeleroBackupTooOld`, `VeleroBackupFailed` | the daily backup is overdue or failed | [backup-failing](docs/runbooks/backup-failing.md) |
 | `CNPGBaseBackupTooOld`, `CNPGWALArchivingFailing` | the database backup is overdue or WAL archiving fails | [backup-failing](docs/runbooks/backup-failing.md) |
+| `CertificateNotReady`, `CertificateExpiringSoon` | a certificate has not been ready for 15 minutes or expires in less than 14 days | [certificate-expiring](docs/runbooks/certificate-expiring.md) |
 | `CoreDNSResolutionFailing` | CoreDNS does not resolve a Service name for two minutes | [coredns-misconfig](docs/runbooks/coredns-misconfig.md) |
 | `MinifluxErrorBudgetBurn*` | Miniflux uses its error budget too fast | [slo-burn](docs/runbooks/slo-burn.md) |
 

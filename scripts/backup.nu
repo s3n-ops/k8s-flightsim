@@ -7,8 +7,12 @@
 #   backup.nu prune [keep]    keep the newest completed backups, asks first
 #   backup.nu target-stop     stop the backup target (used by just down)
 #
-# The backup target is rclone on the host, serving backup_path as S3 on
-# the lab bridge. It runs while the lab runs, see lab start-cluster.
+# The backup target is rclone on the host, serving s3_backup_path as S3
+# on the lab bridge. It runs while the lab runs, see lab start-cluster.
+#
+# create also saves an etcd snapshot and /etc/kubernetes/pki of one control
+# plane node to etcd_backup_path/<name>.tar.gz.age, encrypted with age to
+# the lab key from just secrets and to the recipients in pki.toml.
 
 use lab.nu
 
@@ -18,6 +22,97 @@ const BARMAN_PLUGIN = "barman-cloud.cloudnative-pg.io"
 # CloudNativePG does not leave these phases on its own.
 const BARMAN_FINAL_PHASES = ["completed" "failed" "walArchivingFailing"]
 const FINAL_PHASES = ["Completed" "PartiallyFailed" "Failed" "FailedValidation"]
+# Archive on the control plane node while it is copied to the host.
+const NODE_ARCHIVE_PATH = "/var/tmp/k8s-flightsim-etcd-backup.tar.gz"
+
+# Encrypted etcd and PKI archive of a backup.
+def etcd-archive [name: string]: nothing -> string { lab etcd-backup-path | path join $"($name).tar.gz.age" }
+
+# Why create skips the etcd and PKI archive, empty when it does not.
+def etcd-skip-reason []: nothing -> string {
+    if (lab etcd-backup-path | is-empty) {
+        "etcd_backup_path is not set in backup.toml"
+    } else if not (lab etcd-backup-key-path | path exists) {
+        $"no age key at (lab display-path (lab etcd-backup-key-path)), run just secrets"
+    } else { "" }
+}
+
+# age recipients of the archives: the lab key, which lets just backup check
+# each archive, and the recipients in pki.toml as a second way in.
+def etcd-recipients []: nothing -> list<string> {
+    let lab_key = (lab exec-checked "age-keygen" "-y" (lab etcd-backup-key-path) | str trim)
+    ["--recipient" $lab_key] ++ (lab age-recipient-args)
+}
+
+# Fails unless an archive decrypts with the lab key and holds the snapshot
+# and the cluster CA.
+def etcd-verify [file_path: string]: nothing -> nothing {
+    let listing = (
+        ^age "--decrypt" "--identity" (lab etcd-backup-key-path) $file_path
+        | ^tar "-tz"
+        | complete
+    )
+    let files = ($listing.stdout | lines)
+    if $listing.exit_code != 0 or "snapshot.db" not-in $files or "pki/ca.crt" not-in $files {
+        error make --unspanned {msg: $"etcd archive (lab display-path $file_path) does not decrypt to snapshot.db and pki/: ($listing.stderr | str trim)"}
+    }
+}
+
+# First control plane node with a healthy etcd member.
+def etcd-node []: nothing -> string {
+    let healthy = (
+        lab control-plane-domains
+        | each {|domain| lab node-name $domain }
+        | where {|node| (lab node-try $node "sudo -i etcdctl endpoint health").exit_code == 0 }
+    )
+    if ($healthy | is-empty) {
+        error make --unspanned {msg: "no control plane node has a healthy etcd member"}
+    }
+    $healthy | first
+}
+
+# Saves an etcd snapshot and /etc/kubernetes/pki of one control plane node.
+# The archive leaves the node only through age, so the host never holds it
+# unencrypted.
+def etcd-backup [name: string]: nothing -> nothing {
+    let recipients = (etcd-recipients)
+    let node = (etcd-node)
+    let stage = ($NODE_ARCHIVE_PATH | str replace ".tar.gz" "")
+    let prepare = ([
+        "set -e"
+        $"sudo rm -rf ($stage) ($NODE_ARCHIVE_PATH)"
+        $"sudo install -d -m 700 ($stage)"
+        $"sudo -i etcdctl snapshot save ($stage)/snapshot.db >/dev/null"
+        $"sudo etcdutl snapshot status ($stage)/snapshot.db >/dev/null"
+        $"sudo tar -czf ($NODE_ARCHIVE_PATH) -C ($stage) snapshot.db -C /etc/kubernetes pki"
+        $"sudo rm -rf ($stage)"
+        $"sudo chown (lab ssh-user) ($NODE_ARCHIVE_PATH)"
+        $"stat -c %s ($NODE_ARCHIVE_PATH)"
+    ] | str join "\n")
+    let size = (lab node-run $node $prepare | str trim | into int)
+    let dir = (lab etcd-backup-path)
+    mkdir $dir
+    ^chmod "700" $dir
+    let target = (etcd-archive $name)
+    let partial = $"($target).tmp"
+    lab node-shell $node "cat" $NODE_ARCHIVE_PATH | ^age "--encrypt" ...$recipients "--output" $partial
+    lab node-run $node $"rm -f ($NODE_ARCHIVE_PATH)" | ignore
+    # Only age's exit code counts in this pipeline. age adds a header and
+    # 16 bytes per 64 KiB chunk, so a complete copy is larger than the
+    # archive, and a broken transfer leaves a smaller file.
+    let written = (ls $partial | get 0.size | into int)
+    if $written <= $size {
+        rm --force $partial
+        error make --unspanned {msg: $"etcd backup from ($node) is incomplete: ($written) of ($size) bytes"}
+    }
+    try { etcd-verify $partial } catch {|error|
+        rm --force $partial
+        error make --unspanned {msg: $error.msg}
+    }
+    ^chmod "600" $partial
+    mv --force $partial $target
+    lab pass $"etcd and PKI of ($node) saved to (lab display-path $target), checked by decrypting"
+}
 
 # Phase of a Velero object, empty while Velero has not picked it up.
 # Kinds are fully qualified: "backup" alone also names the CloudNativePG kind.
@@ -137,7 +232,7 @@ def wait-final [kind: string, name: string]: nothing -> string {
 def require-storage []: nothing -> nothing {
     lab wait-api
     if (lab s3-state) != "active" {
-        error make --unspanned {msg: "backup target is not running: set backup_path in backup.toml, run just secrets, then just start"}
+        error make --unspanned {msg: "backup target is not running: set s3_backup_path in backup.toml, run just secrets, then just start"}
     }
     let result = (
         ^kubectl -n $NAMESPACE get backupstoragelocations.velero.io default -o "jsonpath={.status.phase}"
@@ -189,6 +284,12 @@ def "main create" [
     let excluded = ($spec.excludedNamespaces? | default [] | str join ", ")
     print $"Backup ($backup_name): all namespaces except ($excluded), volumes with Kopia."
     print "CloudNativePG and emptyDir volumes are skipped. Kept for 30 days."
+    let etcd_skip = (etcd-skip-reason)
+    if ($etcd_skip | is-empty) {
+        print $"etcd and PKI: snapshot of one control plane node, encrypted with age, to (lab etcd-backup-path)."
+    } else {
+        print $"etcd and PKI: skipped, ($etcd_skip)."
+    }
     let databases = (barman-clusters)
     # kubectl apply leaves an existing object as it is, so a reused name
     # would report its old result instead of a new backup.
@@ -201,6 +302,9 @@ def "main create" [
         let places = ($taken | each {|target| $"($target.namespace)/($target.resource)" } | str join ", ")
         error make --unspanned {msg: $"backup name ($backup_name) is taken in ($places), choose another"}
     }
+    if ($etcd_skip | is-empty) and (etcd-archive $backup_name | path exists) {
+        error make --unspanned {msg: $"backup name ($backup_name) is taken in (lab etcd-backup-path), choose another"}
+    }
     for cluster in $databases {
         print $"Database ($cluster.namespace)/($cluster.name): base backup with Barman first."
     }
@@ -208,6 +312,7 @@ def "main create" [
         lab info "cancelled"
         return
     }
+    if ($etcd_skip | is-empty) { etcd-backup $backup_name }
     for cluster in $databases { barman-backup $cluster $backup_name }
     apply-object {
         apiVersion: "velero.io/v1"
@@ -244,12 +349,20 @@ def backups []: nothing -> table {
 def "main list" []: nothing -> nothing {
     lab wait-api
     print (backups)
-    let path = (lab backup-path)
+    let path = (lab s3-backup-path)
     if ($path | is-empty) or not ($path | path exists) { return }
+    let archives = if (lab etcd-backup-path | is-empty) { [] } else { glob (etcd-archive "*") }
+    if ($archives | is-not-empty) {
+        print ($archives | each {|file|
+            let entry = (ls $file | first)
+            {etcd_archive: ($file | path basename), size: $entry.size, modified: $entry.modified}
+        })
+    }
     let usage = (
-        ["backups" "kopia"]
-        | each {|dir| $path | path join "velero" $dir }
-        | where {|dir| $dir | path exists }
+        ["velero/backups" "velero/kopia"]
+        | each {|dir| $path | path join $dir }
+        | append (lab etcd-backup-path)
+        | where {|dir| ($dir | is-not-empty) and ($dir | path exists) }
         | each {|dir| {directory: $dir, size: (du $dir | get 0.physical)} }
     )
     print $usage
@@ -267,6 +380,11 @@ def delete-backups [names: list<string>]: nothing -> nothing {
             spec: {backupName: $name}
         }
         lab pass $"deletion of ($name) requested"
+        let archive = (etcd-archive $name)
+        if (lab etcd-backup-path | is-not-empty) and ($archive | path exists) {
+            rm $archive
+            lab pass $"($archive | path basename) deleted"
+        }
     }
 }
 
@@ -278,7 +396,7 @@ def "main delete" [
     if ($name not-in (backups | get name)) {
         error make --unspanned {msg: $"no backup named ($name), see just backups"}
     }
-    if not (lab confirm $"Delete backup ($name) and its data?") {
+    if not (lab confirm $"Delete backup ($name), its data and its etcd archive?") {
         lab info "cancelled"
         return
     }
@@ -304,7 +422,7 @@ def "main prune" [
     print ($kept | each {|name| $"  ($name)" } | str join "\n")
     print "Delete:"
     print ($doomed | each {|backup| $"  ($backup.name) \(($backup.phase)\)" } | str join "\n")
-    if not (lab confirm $"Delete ($doomed | length) backups and their data?") {
+    if not (lab confirm $"Delete ($doomed | length) backups, their data and their etcd archives?") {
         lab info "cancelled"
         return
     }

@@ -30,6 +30,28 @@ sudo ETCDCTL_API=3 etcdctl snapshot save /var/backups/etcd/snapshot.db \
 sudo etcdutl snapshot status /var/backups/etcd/snapshot.db -w table
 ```
 
+## Fix: get a snapshot from `just backup`
+
+`just backup` stores an encrypted archive with `snapshot.db` and the
+cluster PKI in `etcd_backup_path`. Decrypt it with the lab key from
+`just secrets`, or with an identity that matches a recipient in
+`pki.toml`. The directory in `$XDG_RUNTIME_DIR` lives in memory, so the
+private keys of the cluster PKI never reach a disk:
+
+```bash
+dir="$XDG_RUNTIME_DIR/etcd-restore"
+mkdir -m 700 "$dir"
+age --decrypt --identity ~/.local/share/k8s-flightsim/secrets/etcd-backup-age-key \
+  <etcd_backup_path>/<name>.tar.gz.age \
+  | tar -xz -C "$dir"
+ls "$dir"                                        # snapshot.db  pki/
+scp "$dir/snapshot.db" ubuntu@10.17.3.11:/tmp/snapshot.db
+rm -rf "$dir"
+```
+
+On the node, move it to `/var/backups/etcd/snapshot.db` and continue
+below.
+
 ## Fix: restore a snapshot (single node)
 
 ```bash
@@ -63,7 +85,7 @@ With three control plane nodes: restore on one node, remove the others with
 
 ## Prevention
 
-- Take snapshots automatically, encrypt them and store them outside the
-  cluster.
+- `just backup` takes an encrypted snapshot and stores it outside the
+  cluster. Nothing takes one on a schedule.
 - Restore a snapshot now and then. Only a restore shows that a snapshot
   is complete and readable.

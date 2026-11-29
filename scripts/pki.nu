@@ -24,39 +24,17 @@ const INTERMEDIATE_DAYS = 365
 
 def pki-dir []: nothing -> string { lab data-dir | path join "pki" }
 
-# Settings from ~/.config/k8s-flightsim/pki.toml (skeleton: conf/pki.skel.toml).
-def pki-config []: nothing -> record {
-    let file = (lab config-dir | path join "pki.toml")
-    let defaults = {age_recipients: [], age_recipients_file: "", age_identity_file: ""}
-    if ($file | path exists) { $defaults | merge (open $file) } else { $defaults }
-}
-
 # age arguments that select how the root key is encrypted: recipients from
-# the config, or a passphrase when none are set.
+# pki.toml, or a passphrase when none are set.
 def encrypt-args []: nothing -> list<string> {
-    let config = (pki-config)
-    let inline = ($config.age_recipients | where {|key| ($key | str trim) != "" })
-    for key in $inline {
-        if not (($key starts-with "age1") or ($key starts-with "ssh-")) {
-            error make --unspanned {msg: $"pki.toml: ($key | str substring 0..11)... is not an age or SSH public key"}
-        }
-    }
-    let file_args = if ($config.age_recipients_file | is-empty) { [] } else {
-        let path = ($config.age_recipients_file | path expand)
-        if not ($path | path exists) {
-            error make --unspanned {msg: $"pki.toml: age_recipients_file ($path) does not exist"}
-        }
-        ["--recipients-file" $path]
-    }
-    let recipient_args = ($inline | each {|key| ["--recipient" $key] } | flatten)
-    let args = ($recipient_args ++ $file_args)
+    let args = (lab age-recipient-args)
     if ($args | is-empty) { ["--passphrase"] } else { $args }
 }
 
 # age arguments to decrypt the root key: the configured identity, or none
 # (age then asks for the passphrase).
 def decrypt-args []: nothing -> list<string> {
-    let identity = (pki-config).age_identity_file
+    let identity = (lab pki-config).age_identity_file
     if ($identity | is-empty) { [] } else { ["--identity" ($identity | path expand)] }
 }
 def root-cert []: nothing -> string { pki-dir | path join "root-ca.crt" }

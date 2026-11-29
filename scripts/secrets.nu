@@ -5,16 +5,42 @@
 
 use lab.nu
 
-def secrets-path []: nothing -> string { lab data-dir | path join "secrets" }
+# Random values, one file each.
+const VALUES = [
+    "miniflux-admin-password"
+    "grafana-admin-password"
+    "velero-s3-access-key"
+    "velero-s3-secret-key"
+    "velero-repo-password"
+]
 
-# Path of a stored value. Generates a random value on first use.
-def value-file-path [name: path]: nothing -> string {
-    let file_path = (secrets-path | path join $name)
-    if not ($file_path | path exists) or (open --raw $file_path | is-empty) {
-        random chars --length 32 | save --force $file_path
-        ^chmod "600" $file_path
+# Path of a stored value. ensure-value creates it first.
+def value-file-path [name: string]: nothing -> string { lab secrets-path | path join $name }
+
+# Reports a stored value, or creates it with a random value. An existing
+# value is never overwritten.
+def ensure-value [name: string]: nothing -> nothing {
+    let file_path = (value-file-path $name)
+    if ($file_path | path exists) and (open --raw $file_path | is-not-empty) {
+        lab info $"exists: (lab display-path $file_path)"
+        return
     }
-    $file_path
+    random chars --length 32 | save --force $file_path
+    ^chmod "600" $file_path
+    lab pass $"created: (lab display-path $file_path)"
+}
+
+# Reports the age key of the etcd backups, or creates it. An existing key
+# is never overwritten.
+def ensure-etcd-backup-key []: nothing -> nothing {
+    let file_path = (lab etcd-backup-key-path)
+    if ($file_path | path exists) {
+        lab info $"exists: (lab display-path $file_path)"
+        return
+    }
+    lab exec-checked "age-keygen" "--output" $file_path | ignore
+    ^chmod "600" $file_path
+    lab pass $"created: (lab display-path $file_path)"
 }
 
 # Applies a rendered manifest and fails with kubectl's message on error.
@@ -42,12 +68,27 @@ def apply-secret [
     lab pass $"secret ($secret.namespace)/($secret.name)"
 }
 
+# Short form of the warning in the README, section "Files outside the
+# repository".
+def print-key-warning []: nothing -> nothing {
+    lab warn "These files are the only copy of the keys that encrypt the backups."
+    print $"       Back up (lab display-path (lab data-dir)) together with the host."
+    print "       Without velero-repo-password, no volume backup can be restored."
+    print "       Without etcd-backup-age-key, no etcd archive can be restored."
+    print "       For a new value, delete its file and run just secrets again."
+    print "       Older backups still need the old value."
+}
+
 # Creates all Secrets the GitOps repository references.
 def main []: nothing -> nothing {
+    mkdir (lab secrets-path)
+    ^chmod "700" (lab data-dir) (lab secrets-path)
+    for name in $VALUES { ensure-value $name }
+    ensure-etcd-backup-key
+    print-key-warning
+
     lab info "waiting for the API server"
     lab wait-api
-    mkdir (secrets-path)
-    ^chmod "700" (lab data-dir) (secrets-path)
 
     # Values are passed as files, so they never show up in the process list.
     apply-secret {
@@ -72,8 +113,6 @@ def main []: nothing -> nothing {
     apply-lab-root-ca
     apply-velero
     apply-cnpg-s3
-
-    lab info $"credentials are stored in (secrets-path)"
 }
 
 # Intermediate CA for the cert-manager ClusterIssuer lab-ca. tls.crt holds

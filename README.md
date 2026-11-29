@@ -115,8 +115,8 @@ cd k8s-flightsim
 ```
 
 Create the host settings, then set `pool_path` in
-`~/.config/k8s-flightsim/host.tfvars` and `backup_path` in
-`~/.config/k8s-flightsim/backup.toml`:
+`~/.config/k8s-flightsim/host.tfvars`, and `s3_backup_path` and
+`etcd_backup_path` in `~/.config/k8s-flightsim/backup.toml`:
 
 ```bash
 just init
@@ -312,8 +312,8 @@ they survive the loss of both.
 | | `just snapshot` | `just backup` |
 |---|---|---|
 | Tool | libvirt, internal qcow2 snapshots | Velero in the cluster, Kopia for volumes |
-| Saves | the complete disks of all VMs | Kubernetes objects and volume contents |
-| Stored in | the qcow2 files in the VM pool | `backup_path` on the host |
+| Saves | the complete disks of all VMs | Kubernetes objects, volume contents, etcd snapshot and cluster PKI |
+| Stored in | the qcow2 files in the VM pool | `s3_backup_path` and `etcd_backup_path` on the host |
 | Cluster during the run | shut down | running |
 | Survives `just down` | no | yes |
 | Used for | resetting after an exercise | practising disaster recovery |
@@ -326,15 +326,16 @@ again after `just reset`.
 flowchart LR
     velero["Velero and node agent<br/>in the cluster"]
     rclone["rclone serve s3<br/>10.17.3.1:9000"]
-    dir["backup_path<br/>on the host"]
+    dir["s3_backup_path<br/>on the host"]
 
     velero -- "S3" --> rclone --> dir
 ```
 
-Set `backup_path` in `~/.config/k8s-flightsim/backup.toml`, then run
+Set `s3_backup_path` in `~/.config/k8s-flightsim/backup.toml`, then run
 `just secrets` once more. It creates only the values that do not exist
 yet, here the S3 keys and the Kopia repository password. Existing values
-stay as they are and are applied to the cluster again unchanged.
+stay as they are and are applied to the cluster again unchanged. For
+each value it prints its path and whether it existed or was created.
 
 The S3 endpoint is rclone on the host. Velero needs it for every backup,
 restore and repository maintenance. It runs only while the lab runs.
@@ -395,6 +396,21 @@ an S3 endpoint, bucket `cnpg`. Every six hours it takes a base backup.
 Backups are kept for 7 days. `just backup` starts a base backup first,
 then the Velero backup. A restore creates a new database cluster from
 these backups, at any point in time within the 7 days.
+
+`just backup` also saves the control plane state: an etcd snapshot and
+`/etc/kubernetes/pki` (the cluster CAs and the service account key) of a
+control plane node with a healthy etcd member. age encrypts the archive
+before it reaches the host, to the lab key `etcd-backup-age-key` from
+`just secrets` and to the recipients in `pki.toml`. `just backup` then
+decrypts it with the lab key and checks that it holds the snapshot and
+the CA. The archive is stored as `<name>.tar.gz.age` in
+`etcd_backup_path`. That directory lies outside `s3_backup_path`,
+because the cluster can read and delete everything served as S3.
+Without `etcd_backup_path` or without the lab key, `just backup` skips
+this part. `just backup-delete` and `just backup-prune` delete the
+archive together with the Velero backup of the same name. The daily
+Velero schedule does not include it. The restore is manual, see
+[etcd-snapshot](docs/runbooks/etcd-snapshot.md).
 
 The Kopia repository is encrypted with `velero-repo-password`. A rebuilt
 cluster can restore the old backups only with the same password, which
@@ -637,7 +653,7 @@ the XDG base directories: settings in `~/.config`, credentials in
 ~/.config/k8s-flightsim/                 settings, safe for dotfiles
   host.tfvars                            pool_path, disk_cache
   pki.toml                               age recipients for the root key
-  backup.toml                            backup_path, the directory served as S3
+  backup.toml                            s3_backup_path (served as S3), etcd_backup_path
 
 ~/.local/share/k8s-flightsim/            credentials, mode 700, never in dotfiles
   kubeconfig                             cluster admin, mode 600
@@ -646,6 +662,7 @@ the XDG base directories: settings in `~/.config`, credentials in
     grafana-admin-password               mode 600
     velero-s3-access-key, -secret-key    S3 credentials of Velero and rclone
     velero-repo-password                 encrypts the Kopia volume backups
+    etcd-backup-age-key                  age key of the etcd archives, mode 600
   pki/                                   mode 700
     root-ca.crt                          public, trusted on the host
     root-ca.key.age                      root key, encrypted with age
@@ -666,9 +683,26 @@ the file, Terraform would fall back to the default `pool_path` from
 `FLIGHTSIM_CONFIG_DIR` and `FLIGHTSIM_DATA_DIR` override both directories.
 Otherwise `XDG_CONFIG_HOME` and `XDG_DATA_HOME` apply.
 
-`~/.local/share/k8s-flightsim/` holds the only copy of the encrypted root
-CA key and of the Kopia repository password. Include it in the backup of
-the host. Without the password, the Velero backups cannot be restored.
+> [!WARNING]
+> `~/.local/share/k8s-flightsim/` holds the only copy of the keys that
+> encrypt the backups. Include it in the backup of the host, and keep it
+> apart from `s3_backup_path` and `etcd_backup_path`.
+>
+> | Lost file | What cannot be restored |
+> |---|---|
+> | `secrets/velero-repo-password` | the volume contents in all Velero backups |
+> | `secrets/etcd-backup-age-key` | the etcd archives, unless a recipient in `pki.toml` still has its identity |
+> | `pki/root-ca.key.age` or its age identity | nothing, but a new intermediate CA needs a new root CA |
+>
+> `just secrets` never replaces a value. To get a new one, delete that
+> file and run `just secrets` again. Backups encrypted with the old value
+> stay readable only with the old value, so keep a copy until they have
+> expired. A new `velero-repo-password` does not match the existing Kopia
+> repository in `s3_backup_path/velero/kopia`. Change it only together
+> with a new, empty repository.
+>
+> In production these keys live in a secrets manager with its own backup,
+> access control and rotation, not in files on a workstation.
 
 ### Local settings
 
@@ -679,7 +713,7 @@ tree, so `git pull` never conflicts with them.
 |---|---|
 | `host.tfvars` | every variable in `terraform/variables.tf`: pool path, disk cache, node sizes and count, OS image |
 | `pki.toml` | age recipients and identity for the root CA key |
-| `backup.toml` | the directory served as S3 for backups |
+| `backup.toml` | the directory served as S3 for backups, the directory of the etcd archives |
 
 Ansible settings (Kubernetes, Calico and kube-vip versions, pod and service
 CIDRs) have no local override. They are the same on every host, and the
@@ -738,8 +772,10 @@ instead.
 |---|---|---|
 | Failure domain | One workstation runs all nodes, the backup target and the monitoring | Nodes spread over racks or zones, backups and monitoring in other failure domains |
 | Backup target | `rclone serve s3` on the host, one copy ([why](#backup-target-outside-the-cluster)) | Object store in another cluster, region or provider, 3-2-1 with an offline or immutable copy |
+| etcd backup | Only with `just backup`, stored on the host | On a schedule, stored outside the failure domain of the cluster |
 | Monitoring | Prometheus, Alertmanager and ntfy in the cluster they watch ([why](#monitoring-inside-the-cluster)) | A second Prometheus or a hosted service outside receives the `Watchdog` alert and pages when it stops |
 | Availability probe | Runs in the cluster and skips the path from the host to the VIP ([SLO](#service-level-objective)) | Probes from outside, along the path users take |
+| Backup keys | Generated by `just secrets`, stored in files on the workstation | In a secrets manager or a key management service, apart from the backups |
 | PKI root key | Encrypted with age on the workstation, no revocation ([certificates](#certificates)) | Offline in a hardware security module, key ceremony, CRL or OCSP |
 | Disk cache | `disk_cache = "unsafe"` optional for slow disks ([slow disks](#slow-disks)) | Never, guest flushes reach the disk |
 | Access | One admin kubeconfig, Argo CD `admin` login | RBAC roles per team, single sign-on, no shared admin login |

@@ -61,6 +61,7 @@ def main []: nothing -> nothing {
 
     apply-lab-ca
     apply-velero
+    apply-cnpg-s3
 
     lab info $"credentials are stored in (secrets-path)"
 }
@@ -120,5 +121,18 @@ def apply-velero []: nothing -> nothing {
         namespace: "velero"
         name: "velero-repo-credentials"
         sources: [$"--from-file=repository-password=(value-file-path velero-repo-password)"]
+    }
+}
+
+# S3 credentials for the Barman Cloud plugin of CloudNativePG. The S3
+# endpoint on the host knows one key pair, so it is the one Velero uses.
+def apply-cnpg-s3 []: nothing -> nothing {
+    apply-secret {
+        namespace: "miniflux"
+        name: "cnpg-s3"
+        sources: [
+            $"--from-file=ACCESS_KEY_ID=(value-file-path velero-s3-access-key)"
+            $"--from-file=ACCESS_SECRET_KEY=(value-file-path velero-s3-secret-key)"
+        ]
     }
 }

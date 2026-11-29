@@ -19,7 +19,28 @@ apiServer:
   certSANs:
     - {{ api_vip }}
     - api.{{ dns_domain }}
+# Metrics endpoints on all addresses, so Prometheus can scrape them from the
+# workers. kubeadm binds them to 127.0.0.1 by default. Scheduler and
+# controller-manager serve HTTPS and check the caller's token, the etcd
+# metrics port serves only metrics, no keys or data.
+controllerManager:
+  extraArgs:
+    - name: bind-address
+      value: 0.0.0.0
+scheduler:
+  extraArgs:
+    - name: bind-address
+      value: 0.0.0.0
+etcd:
+  local:
+    extraArgs:
+      - name: listen-metrics-urls
+        value: http://0.0.0.0:2381
 ---
 apiVersion: kubelet.config.k8s.io/v1beta1
 kind: KubeletConfiguration
 cgroupDriver: systemd
+---
+apiVersion: kubeproxy.config.k8s.io/v1alpha1
+kind: KubeProxyConfiguration
+metricsBindAddress: 0.0.0.0:10249

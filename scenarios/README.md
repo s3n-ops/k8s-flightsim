@@ -47,8 +47,18 @@ title: Worker reports NotReady
 type: incident
 level: easy
 runbook: docs/runbooks/node-notready-kubelet.md
+alert: KubeNodeNotReady
 ---
 ```
+
+`alert` is optional. It lists the alerts that monitoring should raise for
+this fault, separated by commas. `just verify` then also reports whether
+Prometheus raised them since `just scenario` and whether they have
+cleared. The report does not decide whether the task is solved. It needs
+the monitoring stack, so start from the snapshot `platform`.
+
+Some alerts wait 15 minutes (`for: 15m`) before they fire. If the fault
+is fixed sooner, they stay pending.
 
 The body states what counts as solved in a section `## Task`. Incidents
 and disasters add a section `## Situation` before it, with what an

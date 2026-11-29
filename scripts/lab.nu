@@ -327,3 +327,19 @@ export def wait-api []: nothing -> nothing {
         error make --unspanned {msg: "API server not reachable after five minutes"}
     }
 }
+
+#
+# Monitoring
+#
+
+const PROMETHEUS_PROXY = "/api/v1/namespaces/monitoring/services/http:kube-prometheus-stack-prometheus:9090/proxy"
+
+# Runs an instant PromQL query through the API server proxy and returns the
+# result vector. Returns null when Prometheus is not reachable, for example
+# in a snapshot without the monitoring stack.
+export def prometheus-query [query: string]: nothing -> any {
+    let path = $"($PROMETHEUS_PROXY)/api/v1/query?query=($query | url encode --all)"
+    let result = (^kubectl get --raw $path --request-timeout=10s | complete)
+    if $result.exit_code != 0 { return null }
+    $result.stdout | from json | get data.result
+}

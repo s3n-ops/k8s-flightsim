@@ -3,6 +3,7 @@ title: Two control plane nodes destroyed
 type: disaster
 level: hard
 runbook: docs/runbooks/etcd-quorum-loss.md
+alert: etcdInsufficientMembers, KubeAPIDown
 ---
 ## Situation
 

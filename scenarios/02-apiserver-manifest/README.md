@@ -3,6 +3,7 @@ title: API server on cp1 does not start
 type: incident
 level: medium
 runbook: docs/runbooks/apiserver-static-pod.md
+alert: KubeAPIInstanceUnreachable
 ---
 ## Situation
 

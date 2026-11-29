@@ -93,12 +93,12 @@ variable "nodes" {
   }))
 
   default = {
-    cp1 = { role = "control_plane", ip = "10.17.3.11", mac = "52:54:00:17:03:11", vcpus = 2, memory_mb = 3072, disk_gb = 20 }
-    cp2 = { role = "control_plane", ip = "10.17.3.12", mac = "52:54:00:17:03:12", vcpus = 2, memory_mb = 3072, disk_gb = 20 }
-    cp3 = { role = "control_plane", ip = "10.17.3.13", mac = "52:54:00:17:03:13", vcpus = 2, memory_mb = 3072, disk_gb = 20 }
-    w1  = { role = "worker", ip = "10.17.3.21", mac = "52:54:00:17:03:21", vcpus = 2, memory_mb = 4096, disk_gb = 30 }
-    w2  = { role = "worker", ip = "10.17.3.22", mac = "52:54:00:17:03:22", vcpus = 2, memory_mb = 4096, disk_gb = 30 }
-    w3  = { role = "worker", ip = "10.17.3.23", mac = "52:54:00:17:03:23", vcpus = 2, memory_mb = 4096, disk_gb = 30 }
+    cp1 = { role = "control_plane", ip = "10.17.3.11", mac = "52:54:00:17:03:11", vcpus = 2, memory_mb = 3584, disk_gb = 20 }
+    cp2 = { role = "control_plane", ip = "10.17.3.12", mac = "52:54:00:17:03:12", vcpus = 2, memory_mb = 3584, disk_gb = 20 }
+    cp3 = { role = "control_plane", ip = "10.17.3.13", mac = "52:54:00:17:03:13", vcpus = 2, memory_mb = 3584, disk_gb = 20 }
+    w1  = { role = "worker", ip = "10.17.3.21", mac = "52:54:00:17:03:21", vcpus = 2, memory_mb = 3584, disk_gb = 30 }
+    w2  = { role = "worker", ip = "10.17.3.22", mac = "52:54:00:17:03:22", vcpus = 2, memory_mb = 3584, disk_gb = 30 }
+    w3  = { role = "worker", ip = "10.17.3.23", mac = "52:54:00:17:03:23", vcpus = 2, memory_mb = 3584, disk_gb = 30 }
   }
 
   validation {

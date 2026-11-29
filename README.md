@@ -9,7 +9,8 @@ purpose, fix it, verify it, roll back to a snapshot and repeat.
 [Terraform](https://developer.hashicorp.com/terraform) creates six VMs on
 libvirt. [Ansible](https://docs.ansible.com) installs a kubeadm cluster
 with three control plane nodes and three workers. Argo CD deploys the
-platform and a sample application from a separate GitOps repository,
+platform, monitoring with alerts and a service level objective (SLO),
+and a sample application from a separate GitOps repository,
 [k8s-flightsim-gitops](https://github.com/s3n-ops/k8s-flightsim-gitops).
 [just](https://github.com/casey/just) manages the lab: build, snapshots,
 scenarios and backups. The cluster itself is used like any other, through
@@ -54,8 +55,8 @@ workers.
 
 | Role | Count | vCPU | RAM | Disk |
 |---|---|---|---|---|
-| Control plane | 3 | 2 | 3 GiB | 20 GiB |
-| Worker | 3 | 2 | 4 GiB | 30 GiB |
+| Control plane | 3 | 2 | 3.5 GiB | 20 GiB |
+| Worker | 3 | 2 | 3.5 GiB | 30 GiB |
 | **Total** | 6 | 12 | 21 GiB | 150 GiB (thin provisioned) |
 
 Sizes and addresses are in `terraform/variables.tf`. `just usage` shows
@@ -227,7 +228,7 @@ starts from a known state, and `just reset` undoes it.
 | Snapshot | Contains | Created by |
 |---|---|---|
 | `base` | Bare cluster: Kubernetes, kube-vip, Calico | `just up` |
-| `platform` | `base` plus Argo CD, cert-manager, Envoy Gateway, Velero, local-path, CloudNativePG, Miniflux | `just snapshot platform` after `just argocd` |
+| `platform` | `base` plus Argo CD, cert-manager, Envoy Gateway, Velero, local-path, CloudNativePG, Miniflux, kube-prometheus-stack | `just snapshot platform` after `just argocd` |
 
 `just snapshot <name>` works in five steps:
 
@@ -272,6 +273,31 @@ together with the VMs.
 > just snapshot-delete base
 > just infra                      # apply the new VM definition
 > ```
+
+To change only the memory and keep the snapshots, skip `terraform apply`. Set
+`memory_mb` in `terraform/variables.tf` first, then:
+
+```bash
+just stop
+for node in cp1 cp2 cp3 w1 w2 w3; do
+  # Growing: setmaxmem first. Shrinking: setmem first.
+  virsh -c qemu:///system setmaxmem k8s-flightsim-$node 3584M --config
+  virsh -c qemu:///system setmem k8s-flightsim-$node 3584M --config
+done
+cd terraform
+terraform state pull \
+  | jq '.serial += 1 | (.resources[] | select(.type == "libvirt_domain") | .instances[].attributes.memory) = 3584' \
+  | terraform state push -
+terraform plan -var-file="$HOME/.config/k8s-flightsim/host.tfvars"   # must show no changes
+cd ..
+just start
+just snapshot-delete platform
+just snapshot platform
+```
+
+Terraform needs the state edit because the provider does not read the
+memory back from libvirt. A revert restores the memory a snapshot was
+taken with, so `platform` is taken again. `base` keeps the old memory.
 
 ## Backups
 
@@ -372,6 +398,77 @@ The Kopia repository is encrypted with `velero-repo-password`. A rebuilt
 cluster can restore the old backups only with the same password, which
 `just secrets` takes from `~/.local/share/k8s-flightsim/secrets/`.
 
+## Monitoring
+
+[kube-prometheus-stack](https://github.com/prometheus-community/helm-charts/tree/main/charts/kube-prometheus-stack)
+runs Prometheus, Alertmanager and Grafana in the namespace `monitoring`.
+Prometheus scrapes the nodes, the control plane and every platform
+component: Argo CD, cert-manager, Envoy Gateway, CloudNativePG and Velero.
+Grafana shows the dashboards of the chart for Kubernetes, the nodes and
+etcd, plus dashboards for CloudNativePG, Envoy Gateway and the Miniflux
+SLO.
+
+```mermaid
+flowchart LR
+    targets["Nodes, control plane,<br/>platform components"]
+    blackbox["blackbox-exporter<br/>probes Miniflux and DNS"]
+    prometheus["Prometheus<br/>rules, 7 days of data"]
+    alertmanager["Alertmanager"]
+    ntfy["ntfy<br/>topic k8s-flightsim-alerts"]
+    grafana["Grafana<br/>dashboards"]
+
+    targets -- "scrape" --> prometheus
+    blackbox -- "scrape" --> prometheus
+    prometheus -- "alerts" --> alertmanager -- "webhook" --> ntfy
+    grafana -- "queries" --> prometheus
+```
+
+### Alerts
+
+Alertmanager delivers every alert to [ntfy](https://ntfy.sh), a push
+service that runs in the cluster. Open
+<https://ntfy.k8s-flightsim.internal/k8s-flightsim-alerts> to see them.
+Nothing leaves the lab. The `Watchdog` alert fires all the time to prove
+that the alert path works. It is not delivered.
+
+The chart brings the common rules for Kubernetes, nodes and etcd. The lab
+adds its own, each with a link to its runbook:
+
+| Alert | Fires when | Runbook |
+|---|---|---|
+| `VeleroBackupTooOld`, `VeleroBackupFailed` | the daily backup is overdue or failed | [backup-failing](docs/runbooks/backup-failing.md) |
+| `CNPGBaseBackupTooOld`, `CNPGWALArchivingFailing` | the database backup is overdue or WAL archiving fails | [backup-failing](docs/runbooks/backup-failing.md) |
+| `CoreDNSResolutionFailing` | CoreDNS does not resolve a Service name for two minutes | [coredns-misconfig](docs/runbooks/coredns-misconfig.md) |
+| `MinifluxErrorBudgetBurn*` | Miniflux uses its error budget too fast | [slo-burn](docs/runbooks/slo-burn.md) |
+
+### Service level objective
+
+Every 30 seconds, blackbox-exporter requests
+`https://miniflux.k8s-flightsim.internal/healthcheck`: through DNS, the
+Envoy proxies of the Gateway and Miniflux to its database, with a check
+of the certificate against the lab CA. The probe runs in the cluster.
+kube-proxy delivers its requests to the Gateway VIP inside the cluster,
+so the path from the host to the VIP (kube-vip) is not part of the
+measurement. `/healthcheck` answers only while Miniflux reaches
+PostgreSQL. It does not render pages or fetch feeds.
+
+The SLO is 99.5 % successful probes over 28 days. The alerts follow the
+multiwindow, multi-burn-rate pattern of the
+[Google SRE Workbook](https://sre.google/workbook/alerting-on-slos/).
+A fast burn of the error budget is critical, a slow burn is a warning.
+
+### Alerts in scenarios
+
+A scenario names the alerts its fault should raise. `just verify`
+reports whether Prometheus raised them and whether they have cleared, so
+each drill also tests the monitoring. See
+[scenarios/README.md](scenarios/README.md).
+
+```bash
+just grafana-password                               # Grafana login, user admin
+kubectl -n monitoring get prometheusrules,probes    # rules and probes of the lab
+```
+
 ## Certificates
 
 The lab runs its own two-tier PKI, like an internal company CA:
@@ -460,9 +557,11 @@ flowchart LR
 
     subgraph waves["Applications in sync-wave order"]
         direction TB
-        lp["local-path-provisioner"] --> cm["cert-manager"] --> iss["cert-manager-issuers"]
-        iss --> eg["envoy-gateway"] --> cnpg["cloudnative-pg"] --> gw["gateway"]
-        gw --> velero["velero"] --> mf["miniflux"]
+        w10["wave -10<br/>local-path-provisioner"] --> w8["wave -8<br/>cert-manager"]
+        w8 --> w7["wave -7<br/>cert-manager-issuers,<br/>kube-prometheus-stack"]
+        w7 --> w6["wave -6<br/>envoy-gateway,<br/>blackbox-exporter"]
+        w6 --> w5["wave -5<br/>cloudnative-pg"] --> w4["wave -4<br/>gateway, barman-cloud"]
+        w4 --> w3["wave -3<br/>velero, alerting,<br/>dashboards"] --> w0["wave 0<br/>miniflux"]
     end
 
     branch --> pr -- "squash merge" --> github
@@ -481,8 +580,10 @@ describes the Applications, their projects and sources.
 |---|---|---|
 | Argo CD | <https://argocd.k8s-flightsim.internal> | `admin`, password from `just argocd-password` |
 | Miniflux | <https://miniflux.k8s-flightsim.internal> | `admin`, password from `just miniflux-password` |
+| Grafana | <https://grafana.k8s-flightsim.internal> | `admin`, password from `just grafana-password` |
+| ntfy | <https://ntfy.k8s-flightsim.internal/k8s-flightsim-alerts> | none |
 
-Both run behind Envoy Gateway with certificates from the lab CA. Once the
+All four run behind Envoy Gateway with certificates from the lab CA. Once the
 root CA is trusted, the browser shows no warning. There is no Kubernetes
 Dashboard. `kubectl` and `just status` show the same information.
 
@@ -493,12 +594,16 @@ flowchart LR
     gateway["Envoy Gateway<br/>Gateway gateway/lab"]
     argocd["argocd-server"]
     miniflux["Miniflux"]
+    grafana["Grafana<br/>Prometheus, Alertmanager"]
+    ntfy["ntfy<br/>alerts"]
     db["CloudNativePG<br/>Cluster miniflux-db"]
     storage["local-path<br/>StorageClass"]
 
     browser -- "*.k8s-flightsim.internal" --> vip --> gateway
     gateway -- "HTTPRoute argocd" --> argocd
     gateway -- "HTTPRoute miniflux" --> miniflux --> db --> storage
+    gateway -- "HTTPRoute grafana" --> grafana
+    gateway -- "HTTPRoute ntfy" --> ntfy
 ```
 
 ### Command line
@@ -533,6 +638,7 @@ the XDG base directories: settings in `~/.config`, credentials in
   kubeconfig                             cluster admin, mode 600
   secrets/                               generated credentials, mode 700
     miniflux-admin-password              mode 600
+    grafana-admin-password               mode 600
     velero-s3-access-key, -secret-key    S3 credentials of Velero and rclone
     velero-repo-password                 encrypts the Kopia volume backups
   pki/                                   mode 700
@@ -638,6 +744,20 @@ backups with it, and a full restore could not be practised. The endpoint
 therefore runs on the host and stores its data outside the VM pool. In
 production the same role falls to an object store in another cluster,
 region or provider.
+
+### Monitoring inside the cluster
+
+In k8s-flightsim, Prometheus, Alertmanager and ntfy run on the workers
+of the lab cluster, the same cluster they watch. Since this is a lab,
+monitoring gets no machine of its own. The cost: if all three workers
+fail, no alert reaches ntfy, and nothing reports the silence. In
+production, a second Prometheus or a hosted service outside the
+failure domain receives the `Watchdog` alert and pages when it stops
+arriving.
+
+Prometheus keeps 7 days of metrics, at most 4 GB. local-path volumes
+report no usage to the kubelet, so a full database volume shows up as a
+full node disk (`NodeFilesystemSpaceFillingUp`), not as a full volume.
 
 ### No secrets in git
 

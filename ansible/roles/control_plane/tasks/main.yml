@@ -6,6 +6,9 @@
     path: /etc/kubernetes/kubelet.conf
   register: control_plane_kubelet_conf
 
+- name: Files for the audit log and the encryption of Secrets
+  ansible.builtin.include_tasks: hardening_files.yml
+
 - name: Initialize cluster
   ansible.builtin.include_tasks: init.yml
   when: control_plane_mode == 'init'

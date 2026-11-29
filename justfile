@@ -187,6 +187,10 @@ usage:
 kubeconfig role="viewer":
     @match '{{ role }}' { "viewer" => { print '{{ data_dir / "kubeconfig" }}' }, "operator" => { print '{{ KUBECONFIG }}' }, _ => { error make --unspanned {msg: "role must be viewer or operator"} } }
 
+# Enable the API audit log and the encryption of Secrets on a running cluster
+harden:
+    cd ansible; ansible-playbook hardening.yml
+
 # New lab kubeconfigs, valid for 30 days, and the RBAC of the lab groups
 kubeconfig-renew:
     cd ansible; ansible-playbook kubeconfig.yml
@@ -205,5 +209,5 @@ upgrade to="":
 check:
     cd terraform; terraform fmt -check -recursive; terraform init -input=false -backend=false | ignore; terraform validate
     if (which tflint | is-not-empty) { ^tflint --chdir=terraform --format=compact } else if ($env.CI? == "true") { error make --unspanned {msg: "tflint is required in CI"} } else { print "tflint not installed, skipped" }
-    cd ansible; ansible-lint site.yml upgrade.yml kubeconfig.yml
+    cd ansible; ansible-lint site.yml upgrade.yml kubeconfig.yml hardening.yml
     nu scripts/check.nu

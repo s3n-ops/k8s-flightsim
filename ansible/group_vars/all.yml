@@ -26,6 +26,41 @@ admin_kubeconfig: /etc/kubernetes/admin.conf
 # revoke a client certificate, so it gets a short lifetime instead.
 local_data_dir: "{{ lookup('env', 'FLIGHTSIM_DATA_DIR') | default(lookup('env', 'HOME') ~ '/.local/share/k8s-flightsim', true) }}"
 lab_access_validity: 720h
+
+# API server hardening (role control_plane, playbook hardening.yml): audit
+# log and encryption of Secrets in etcd. The key is generated on the
+# workstation and never stored in git.
+local_encryption_key_path: "{{ local_data_dir }}/secrets/etcd-encryption-key"
+audit_log_dir: /var/log/kubernetes/audit
+api_server_hardening_args:
+  - name: audit-policy-file
+    value: /etc/kubernetes/audit-policy.yaml
+  - name: audit-log-path
+    value: "{{ audit_log_dir }}/audit.log"
+  - name: audit-log-maxage
+    value: "7"
+  - name: audit-log-maxbackup
+    value: "3"
+  - name: audit-log-maxsize
+    value: "100"
+  - name: encryption-provider-config
+    value: /etc/kubernetes/encryption-config.yaml
+api_server_hardening_volumes:
+  - name: audit-policy
+    hostPath: /etc/kubernetes/audit-policy.yaml
+    mountPath: /etc/kubernetes/audit-policy.yaml
+    readOnly: true
+    pathType: File
+  - name: audit-log
+    hostPath: "{{ audit_log_dir }}"
+    mountPath: "{{ audit_log_dir }}"
+    readOnly: false
+    pathType: DirectoryOrCreate
+  - name: encryption-config
+    hostPath: /etc/kubernetes/encryption-config.yaml
+    mountPath: /etc/kubernetes/encryption-config.yaml
+    readOnly: true
+    pathType: File
 lab_access_kubeconfigs:
   - user: lab-operator
     group: lab:operators

@@ -1,0 +1,35 @@
+---
+# Files the API server reads for the audit log and the encryption of
+# Secrets. They must exist before kubeadm init, join or a re-render.
+
+- name: Create the encryption key on the workstation
+  ansible.builtin.shell: umask 077 && openssl rand -base64 32 > {{ local_encryption_key_path | quote }}
+  args:
+    creates: "{{ local_encryption_key_path }}"
+  become: false
+  delegate_to: localhost
+  run_once: true
+
+- name: Read the encryption key
+  ansible.builtin.set_fact:
+    control_plane_encryption_key: "{{ lookup('ansible.builtin.file', local_encryption_key_path) }}"
+  no_log: true
+
+- name: Copy the audit policy
+  ansible.builtin.copy:
+    src: audit-policy.yaml
+    dest: /etc/kubernetes/audit-policy.yaml
+    mode: "0600"
+
+- name: Create the audit log directory
+  ansible.builtin.file:
+    path: "{{ audit_log_dir }}"
+    state: directory
+    mode: "0700"
+
+- name: Write the encryption configuration
+  ansible.builtin.template:
+    src: encryption-config.yaml.j2
+    dest: /etc/kubernetes/encryption-config.yaml
+    mode: "0600"
+  no_log: true

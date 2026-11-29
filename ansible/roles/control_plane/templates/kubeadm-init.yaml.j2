@@ -19,6 +19,20 @@ apiServer:
   certSANs:
     - {{ api_vip }}
     - api.{{ dns_domain }}
+  # Audit log and encryption of Secrets, see group_vars/all.yml.
+  extraArgs:
+{% for arg in api_server_hardening_args %}
+    - name: {{ arg.name }}
+      value: "{{ arg.value }}"
+{% endfor %}
+  extraVolumes:
+{% for volume in api_server_hardening_volumes %}
+    - name: {{ volume.name }}
+      hostPath: {{ volume.hostPath }}
+      mountPath: {{ volume.mountPath }}
+      readOnly: {{ volume.readOnly | lower }}
+      pathType: {{ volume.pathType }}
+{% endfor %}
 # Metrics endpoints on all addresses, so Prometheus can scrape them from the
 # workers. kubeadm binds them to 127.0.0.1 by default. Scheduler and
 # controller-manager serve HTTPS and check the caller's token, the etcd

@@ -208,14 +208,7 @@ def backup-setting [key: string]: nothing -> string {
 }
 
 # Backup directory served as S3, empty when not configured.
-export def s3-backup-path []: nothing -> string {
-    let path = (backup-setting "s3_backup_path")
-    if ($path | is-not-empty) { return $path }
-    # backup_path is the former name of the key.
-    let old = (backup-setting "backup_path")
-    if ($old | is-not-empty) { warn "backup.toml: rename backup_path to s3_backup_path" }
-    $old
-}
+export def s3-backup-path []: nothing -> string { backup-setting "s3_backup_path" }
 
 # Directory of the encrypted etcd and PKI archives, empty when not
 # configured. It lies outside s3_backup_path, out of the cluster's reach.

@@ -97,5 +97,5 @@ The alerts resolve after the next rule evaluation, and ntfy shows a
 
 - The alerts above report a backup gap within hours, long before the
   retention of 7 days removes the last good backup.
-- Practise restores. A backup counts only once a restore from it has
-  worked.
+- Restore a backup now and then. Only a restore shows that a backup is
+  complete and readable.

@@ -69,4 +69,4 @@ curl -k https://10.17.3.11:6443/readyz      # ok
   instead of editing manifests by hand.
 - Before a manual change, keep a copy outside `manifests/`.
 - With three control plane nodes the cluster stays reachable when one API
-  server fails. This scenario shows exactly that.
+  server fails.

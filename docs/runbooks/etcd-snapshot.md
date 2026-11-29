@@ -63,5 +63,7 @@ With three control plane nodes: restore on one node, remove the others with
 
 ## Prevention
 
-- Automated, encrypted snapshots stored outside the cluster.
-- Practise the restore regularly. An untested backup is not a backup.
+- Take snapshots automatically, encrypt them and store them outside the
+  cluster.
+- Restore a snapshot now and then. Only a restore shows that a snapshot
+  is complete and readable.

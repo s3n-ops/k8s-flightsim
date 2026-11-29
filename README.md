@@ -357,10 +357,16 @@ sudo firewall-cmd --permanent --zone=libvirt --add-port=9000/tcp
 sudo firewall-cmd --reload
 ```
 
-> [!NOTE]
-> Velero skips the pods and volumes of the CloudNativePG cluster. A file
-> copy of a running PostgreSQL is not consistent. After a restore,
-> CloudNativePG creates an empty database.
+The database is not part of the Velero backup. A file copy of a running
+database is not consistent, so the GitOps repository labels the pods and
+volumes of the CloudNativePG cluster to be skipped. The
+[Barman Cloud plugin](https://cloudnative-pg.io/plugin-barman-cloud/) of
+CloudNativePG backs up the database instead. It copies every
+[WAL](https://www.postgresql.org/docs/current/wal-intro.html) segment to
+an S3 endpoint, bucket `cnpg`. Every six hours it takes a base backup.
+Backups are kept for 7 days. `just backup` starts a base backup first,
+then the Velero backup. A restore creates a new database cluster from
+these backups, at any point in time within the 7 days.
 
 The Kopia repository is encrypted with `velero-repo-password`. A rebuilt
 cluster can restore the old backups only with the same password, which

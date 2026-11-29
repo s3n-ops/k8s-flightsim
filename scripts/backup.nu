@@ -14,6 +14,9 @@ use lab.nu
 
 const NAMESPACE = "velero"
 const SCHEDULE = "velero-daily"
+const BARMAN_PLUGIN = "barman-cloud.cloudnative-pg.io"
+# CloudNativePG does not leave these phases on its own.
+const BARMAN_FINAL_PHASES = ["completed" "failed" "walArchivingFailing"]
 const FINAL_PHASES = ["Completed" "PartiallyFailed" "Failed" "FailedValidation"]
 
 # Phase of a Velero object, empty while Velero has not picked it up.
@@ -34,6 +37,65 @@ def progress [kind: string, name: string]: nothing -> string {
     )
     let text = ($result.stdout | str trim)
     if $result.exit_code != 0 or $text == "/" { "" } else { $text }
+}
+
+# CloudNativePG clusters that archive to the Barman Cloud plugin.
+def barman-clusters []: nothing -> table {
+    let result = (^kubectl get clusters.postgresql.cnpg.io -A -o json | complete)
+    if $result.exit_code != 0 {
+        # Without CloudNativePG there is no database to back up.
+        if ($result.stderr | str contains "doesn't have a resource type") { return [] }
+        error make --unspanned {msg: $"cannot list CloudNativePG clusters: ($result.stderr | str trim)"}
+    }
+    $result.stdout
+    | from json
+    | get items
+    | where {|cluster| ($cluster.spec.plugins? | default [] | any {|plugin| $plugin.name == $BARMAN_PLUGIN }) }
+    | each {|cluster| {namespace: $cluster.metadata.namespace, name: $cluster.metadata.name} }
+}
+
+# Base backup of one CloudNativePG cluster through the Barman Cloud plugin.
+# Waits until CloudNativePG reports it completed or failed.
+def barman-backup [cluster: record<namespace: string, name: string>, backup_name: string]: nothing -> nothing {
+    apply-object {
+        apiVersion: "postgresql.cnpg.io/v1"
+        kind: "Backup"
+        metadata: {name: $backup_name, namespace: $cluster.namespace}
+        spec: {
+            cluster: {name: $cluster.name}
+            method: "plugin"
+            pluginConfiguration: {name: $BARMAN_PLUGIN}
+        }
+    }
+    mut current = ""
+    mut tries = 0
+    while $current not-in $BARMAN_FINAL_PHASES and $tries < 120 {
+        sleep 5sec
+        $tries += 1
+        $current = (
+            ^kubectl -n $cluster.namespace get backups.postgresql.cnpg.io $backup_name -o "jsonpath={.status.phase}"
+            | complete
+            | get stdout
+            | str trim
+        )
+    }
+    if $current == "completed" {
+        lab pass $"database ($cluster.namespace)/($cluster.name) backed up"
+    } else {
+        let reason = if $current in $BARMAN_FINAL_PHASES {
+            $current
+        } else if ($current | is-empty) {
+            "no result after 10 minutes"
+        } else {
+            $"still ($current) after 10 minutes"
+        }
+        error make --unspanned {msg: $"database backup ($cluster.namespace)/($backup_name): ($reason)"}
+    }
+}
+
+# True if the object exists, whatever its phase.
+def exists [resource: string, namespace: string, name: string]: nothing -> bool {
+    (^kubectl -n $namespace get $resource $name | complete).exit_code == 0
 }
 
 # Template of the daily schedule from the GitOps repository, so manual
@@ -89,7 +151,7 @@ def require-storage []: nothing -> nothing {
     }
 }
 
-# Applies a Velero object given as a record.
+# Applies a Kubernetes object given as a record.
 def apply-object [object: record]: nothing -> nothing {
     let manifest = ($object | to yaml)
     let result = ($manifest | ^kubectl apply -f - | complete)
@@ -127,10 +189,26 @@ def "main create" [
     let excluded = ($spec.excludedNamespaces? | default [] | str join ", ")
     print $"Backup ($backup_name): all namespaces except ($excluded), volumes with Kopia."
     print "CloudNativePG and emptyDir volumes are skipped. Kept for 30 days."
+    let databases = (barman-clusters)
+    # kubectl apply leaves an existing object as it is, so a reused name
+    # would report its old result instead of a new backup.
+    let taken = (
+        [{resource: "backups.velero.io", namespace: $NAMESPACE}]
+        | append ($databases | each {|cluster| {resource: "backups.postgresql.cnpg.io", namespace: $cluster.namespace} })
+        | where {|target| exists $target.resource $target.namespace $backup_name }
+    )
+    if ($taken | is-not-empty) {
+        let places = ($taken | each {|target| $"($target.namespace)/($target.resource)" } | str join ", ")
+        error make --unspanned {msg: $"backup name ($backup_name) is taken in ($places), choose another"}
+    }
+    for cluster in $databases {
+        print $"Database ($cluster.namespace)/($cluster.name): base backup with Barman first."
+    }
     if not (lab confirm "Create the backup?") {
         lab info "cancelled"
         return
     }
+    for cluster in $databases { barman-backup $cluster $backup_name }
     apply-object {
         apiVersion: "velero.io/v1"
         kind: "Backup"

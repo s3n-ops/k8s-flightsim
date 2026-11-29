@@ -178,7 +178,7 @@ export def start-cluster []: nothing -> nothing {
 # stop-cluster stops it. No unit file is written, nothing survives a reboot.
 
 export const S3_PORT = 9000
-const S3_BUCKET = "velero"
+const S3_BUCKETS = ["velero" "cnpg"]
 
 # Name of the transient user unit.
 export def s3-unit []: nothing -> string { $"(prefix)-s3" }
@@ -218,7 +218,7 @@ export def s3-start []: nothing -> nothing {
         info "backup target not started: needs backup_path in backup.toml, rclone and just secrets"
         return
     }
-    mkdir ($path | path join $S3_BUCKET)
+    for bucket in $S3_BUCKETS { mkdir ($path | path join $bucket) }
     let access_key = (open --raw ($secrets_path | path join "velero-s3-access-key") | str trim)
     let secret_key = (open --raw ($secrets_path | path join "velero-s3-secret-key") | str trim)
     # The keys reach rclone through an environment file, not the process

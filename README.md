@@ -19,6 +19,13 @@ the web UIs.
 The cluster is stock Kubernetes: kubeadm on Ubuntu, with containerd and
 Calico.
 
+<a href="#observability">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/lab-overview-dark.webp">
+    <img src="docs/images/lab-overview-light.webp" width="560" alt="Grafana dashboard Lab overview: status tiles for nodes, etcd, pods, Argo CD, alerts, backups, CPU and memory, then the control plane, database and logs.">
+  </picture>
+</a>
+
 ## What it covers
 
 | Area | In this lab |
@@ -479,7 +486,9 @@ Prometheus scrapes the nodes, the control plane, Argo CD, cert-manager,
 Envoy Gateway, CloudNativePG, Velero, Loki and Fluent Bit.
 Grafana shows the dashboards of the chart for Kubernetes, the nodes and
 etcd, plus dashboards for CloudNativePG, Envoy Gateway and the Miniflux
-SLO.
+SLO. The dashboard Lab overview answers three questions at a glance: is
+everything running, what does the cluster use, and what might go wrong.
+Its tiles reflow with the window width.
 
 [Fluent Bit](https://fluentbit.io) runs on every node and sends the
 container logs and the journal of kubelet and containerd to
@@ -492,6 +501,9 @@ Explore, choose the data source Loki and query by label:
 {namespace="miniflux", container="postgres"}  PostgreSQL only
 {job="journal", unit="kubelet.service"}       kubelet on every node
 ```
+
+The button Live in Explore follows new lines as they arrive, like
+`kubectl logs -f` across all matching pods.
 
 ```mermaid
 flowchart LR

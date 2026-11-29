@@ -13,8 +13,8 @@ platform, monitoring with alerts and a service level objective (SLO),
 and a sample application from a separate GitOps repository,
 [k8s-flightsim-gitops](https://github.com/s3n-ops/k8s-flightsim-gitops).
 [just](https://github.com/casey/just) manages the lab: build, snapshots,
-scenarios and backups. The cluster itself is used like any other, through
-`kubectl` and the web UIs.
+scenarios and backups. You work with the cluster through `kubectl` and
+the web UIs.
 
 The cluster is stock Kubernetes: kubeadm on Ubuntu, with containerd and
 Calico.
@@ -216,8 +216,10 @@ just down               # delete everything, snapshots included
 | [05-kubeadm-upgrade](scenarios/05-kubeadm-upgrade/README.md) | Drill | medium | Cluster upgrade with kubeadm | [kubeadm-upgrade](docs/runbooks/kubeadm-upgrade.md) |
 | [06-etcd-snapshot](scenarios/06-etcd-snapshot/README.md) | Drill | easy | Take an etcd snapshot | [etcd-snapshot](docs/runbooks/etcd-snapshot.md) |
 
-Each runbook follows the same structure: Symptom, Diagnosis, Cause, Fix,
-Verify, Prevention. [`scenarios/README.md`](scenarios/README.md) describes
+Incident and disaster runbooks follow the same structure: Symptom,
+Diagnosis, Cause, Fix, Verify, Prevention. Drill runbooks start with the
+task (Problem) instead of a symptom.
+[`scenarios/README.md`](scenarios/README.md) describes
 the types, the layout of a scenario and how to add one.
 
 ## Snapshots
@@ -246,9 +248,9 @@ starts from a known state, and `just reset` undoes it.
 5. It starts the network, the control plane, then the workers, and waits
    up to five minutes for the API server.
 
-`just reset <name>` powers all VMs off hard, reverts them and starts them
-again. The lab returns to exactly the state the snapshot saved, on every
-node and in etcd. Argo CD then syncs the GitOps repository again, so
+`just reset <name>` powers all VMs off hard, reverts their disks to the
+snapshot and starts them again. All nodes and etcd are back at the
+snapshot. Argo CD then syncs the GitOps repository again, so
 changes merged since the snapshot come back on their own.
 
 ```bash
@@ -369,9 +371,9 @@ are. To bring back a deleted namespace in its old state, delete it
 completely first.
 
 rclone listens on the lab bridge only and requires the S3 credentials from
-`just secrets`. Most host firewalls let the libvirt network reach the host
-already. If Velero reports its storage as unavailable, check from a node
-(a 403 means the endpoint is reachable) and open TCP port 9000 if needed:
+`just secrets`. Some host firewalls block its port, TCP 9000. If Velero
+reports its storage as unavailable, check from a node (a 403 means the
+endpoint is reachable) and open the port if needed:
 
 ```bash
 just ssh w1 curl -s -o /dev/null -w '%{http_code}' http://10.17.3.1:9000/
@@ -402,8 +404,8 @@ cluster can restore the old backups only with the same password, which
 
 [kube-prometheus-stack](https://github.com/prometheus-community/helm-charts/tree/main/charts/kube-prometheus-stack)
 runs Prometheus, Alertmanager and Grafana in the namespace `monitoring`.
-Prometheus scrapes the nodes, the control plane and every platform
-component: Argo CD, cert-manager, Envoy Gateway, CloudNativePG and Velero.
+Prometheus scrapes the nodes, the control plane, Argo CD, cert-manager,
+Envoy Gateway, CloudNativePG and Velero.
 Grafana shows the dashboards of the chart for Kubernetes, the nodes and
 etcd, plus dashboards for CloudNativePG, Envoy Gateway and the Miniflux
 SLO.
@@ -428,8 +430,9 @@ flowchart LR
 Alertmanager delivers every alert to [ntfy](https://ntfy.sh), a push
 service that runs in the cluster. Open
 <https://ntfy.k8s-flightsim.internal/k8s-flightsim-alerts> to see them.
-Nothing leaves the lab. The `Watchdog` alert fires all the time to prove
-that the alert path works. It is not delivered.
+Nothing leaves the lab. The `Watchdog` alert always fires. It shows that
+Prometheus evaluates its rules and reaches Alertmanager. The lab does not
+deliver it to ntfy.
 
 The chart brings the common rules for Kubernetes, nodes and etcd. The lab
 adds its own, each with a link to its runbook:
@@ -499,8 +502,8 @@ flowchart LR
 | Server certificates | 90 days, renewed by cert-manager | in the cluster | one per hostname, no wildcard |
 
 [^root]: Ten years is the default root lifetime of common CA tools such as
-    mkcert and smallstep step-ca. A production PKI differs mainly in how
-    the root key is kept: offline in a hardware security module, used only
+    mkcert and smallstep step-ca. A production PKI keeps the root key
+    differently: offline in a hardware security module, used only
     in a documented key ceremony, with revocation published as CRL or OCSP.
     The lab keeps the key encrypted on the workstation and publishes no
     revocation.
@@ -583,9 +586,10 @@ describes the Applications, their projects and sources.
 | Grafana | <https://grafana.k8s-flightsim.internal> | `admin`, password from `just grafana-password` |
 | ntfy | <https://ntfy.k8s-flightsim.internal/k8s-flightsim-alerts> | none |
 
-All four run behind Envoy Gateway with certificates from the lab CA. Once the
-root CA is trusted, the browser shows no warning. There is no Kubernetes
-Dashboard. `kubectl` and `just status` show the same information.
+All four run behind Envoy Gateway with certificates from the lab CA. After
+`just pki trust`, browsers that use the updated trust stores show no
+certificate warning. There is no Kubernetes Dashboard. Use `kubectl` and
+`just status` instead.
 
 ```mermaid
 flowchart LR
@@ -723,12 +727,28 @@ through squash-merged pull requests, see
 
 ## Design
 
+### Lab and production
+
+The lab runs on one workstation and differs from a production cluster
+in several places. The table shows where, and what production does
+instead.
+
+| Area | Lab | Production |
+|---|---|---|
+| Failure domain | One workstation runs all nodes, the backup target and the monitoring | Nodes spread over racks or zones, backups and monitoring in other failure domains |
+| Backup target | `rclone serve s3` on the host, one copy ([why](#backup-target-outside-the-cluster)) | Object store in another cluster, region or provider, 3-2-1 with an offline or immutable copy |
+| Monitoring | Prometheus, Alertmanager and ntfy in the cluster they watch ([why](#monitoring-inside-the-cluster)) | A second Prometheus or a hosted service outside receives the `Watchdog` alert and pages when it stops |
+| Availability probe | Runs in the cluster and skips the path from the host to the VIP ([SLO](#service-level-objective)) | Probes from outside, along the path users take |
+| PKI root key | Encrypted with age on the workstation, no revocation ([certificates](#certificates)) | Offline in a hardware security module, key ceremony, CRL or OCSP |
+| Disk cache | `disk_cache = "unsafe"` optional for slow disks ([slow disks](#slow-disks)) | Never, guest flushes reach the disk |
+| Access | One admin kubeconfig, Argo CD `admin` login | RBAC roles per team, single sign-on, no shared admin login |
+
 ### Upstream components
 
 The cluster is built from common upstream projects instead of a
 Kubernetes distribution: kubeadm, containerd, Calico for the pod network
-and Envoy Gateway for the Gateway API. What is practised here applies to
-most self-managed clusters.
+and Envoy Gateway for the Gateway API. The runbooks therefore use the
+tools of these projects directly: kubeadm, etcdctl and kubectl.
 
 ### Snapshots with the VMs off
 
@@ -741,19 +761,14 @@ down, all nodes share one consistent state.
 A backup must not share a failure domain with what it protects. If the
 S3 endpoint ran inside the cluster, losing the cluster would take the
 backups with it, and a full restore could not be practised. The endpoint
-therefore runs on the host and stores its data outside the VM pool. In
-production the same role falls to an object store in another cluster,
-region or provider.
+therefore runs on the host and stores its data outside the VM pool.
 
 ### Monitoring inside the cluster
 
 In k8s-flightsim, Prometheus, Alertmanager and ntfy run on the workers
 of the lab cluster, the same cluster they watch. Since this is a lab,
 monitoring gets no machine of its own. The cost: if all three workers
-fail, no alert reaches ntfy, and nothing reports the silence. In
-production, a second Prometheus or a hosted service outside the
-failure domain receives the `Watchdog` alert and pages when it stops
-arriving.
+fail, no alert reaches ntfy, and nothing reports the silence.
 
 Prometheus keeps 7 days of metrics, at most 4 GB. local-path volumes
 report no usage to the kubelet, so a full database volume shows up as a
@@ -769,10 +784,9 @@ rebuilt cluster gets the same credentials.
 
 [`.internal`](https://en.wikipedia.org/wiki/.internal) is reserved for
 private networks and is not delegated in the public DNS. One certificate
-per hostname keeps the blast radius of a leaked key small. The name
-constraints make the root harmless outside the lab. A local lab would not
-need either measure. The lab applies them anyway, because it is meant for
-practising safe operations.
+per hostname limits a leaked key to that one name. The name constraints
+stop the lab CAs from signing names outside `k8s-flightsim.internal`,
+although the root is trusted on the host.
 
 ## AI Disclosure
 

@@ -80,9 +80,16 @@ setting, then the running components.
    cd /etc/kubernetes/manifests
    sudo sed -i 's|--bind-address=127.0.0.1|--bind-address=0.0.0.0|' kube-controller-manager.yaml kube-scheduler.yaml
    sudo sed -i 's|--listen-metrics-urls=http://127.0.0.1:2381|--listen-metrics-urls=http://0.0.0.0:2381|' etcd.yaml
+   sudo ss -tlnH | grep -E '\*:(2381|10257|10259) '     # repeat until three lines
+   sudo -i etcdctl endpoint health --cluster             # repeat until 3 healthy
    exit
-   kubectl -n kube-system wait --for=condition=Ready pod/etcd-cp1 pod/kube-scheduler-cp1 pod/kube-controller-manager-cp1 --timeout=120s
    ```
+
+   Go to the next node only when all three members are healthy again.
+   `kubectl wait` on the pods does not help here: the mirror pods keep
+   their Ready condition while the kubelet restarts the containers.
+   `sudo -i` loads the etcdctl endpoint and certificates from
+   `/etc/profile.d/etcdctl.sh`.
 
    Repeat for `cp2` and `cp3`. Do not leave copies of the manifests in
    `manifests/`: the kubelet starts every file in there as a pod.

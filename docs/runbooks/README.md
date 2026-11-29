@@ -1,8 +1,9 @@
 # Runbooks
 
-Common Kubernetes problems, each in the same format:
-**Symptom → Diagnosis → Cause → Fix → Verify → Prevention**.
-Every runbook links to a scenario that reproduces the problem in the lab.
+Kubernetes problems and drills. Incident and disaster runbooks follow
+**Symptom → Diagnosis → Cause → Fix → Verify → Prevention**. Drill
+runbooks start with the task (Problem) instead of a symptom. The table
+shows which runbooks have a scenario that reproduces the problem.
 
 | Runbook | Area | Scenario |
 |---|---|---|

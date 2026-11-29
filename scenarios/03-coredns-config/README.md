@@ -3,6 +3,7 @@ title: Services cannot be reached by name
 type: incident
 level: medium
 runbook: docs/runbooks/coredns-misconfig.md
+alert: CoreDNSResolutionFailing
 ---
 ## Situation
 

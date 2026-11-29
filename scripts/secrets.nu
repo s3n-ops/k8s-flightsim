@@ -59,7 +59,17 @@ def main []: nothing -> nothing {
         ]
     }
 
+    apply-secret {
+        namespace: "monitoring"
+        name: "grafana-admin"
+        sources: [
+            "--from-literal=admin-user=admin"
+            $"--from-file=admin-password=(value-file-path grafana-admin-password)"
+        ]
+    }
+
     apply-lab-ca
+    apply-lab-root-ca
     apply-velero
     apply-cnpg-s3
 
@@ -92,6 +102,25 @@ def apply-lab-ca []: nothing -> nothing {
         error make --unspanned {msg: $error.msg}
     }
     rm --force $chain
+}
+
+# Public root certificate of the lab for blackbox-exporter, which checks
+# the certificates of the Gateway against it.
+# A ConfigMap, not a Secret: it holds no key.
+def apply-lab-root-ca []: nothing -> nothing {
+    let root = (lab data-dir | path join "pki" "root-ca.crt")
+    if not ($root | path exists) {
+        lab info "no lab PKI yet, skipping the root CA ConfigMap (run: just pki init)"
+        return
+    }
+    let namespace_yaml = (^kubectl create namespace monitoring --dry-run=client -o yaml)
+    kubectl-apply $namespace_yaml "namespace monitoring"
+    let configmap_yaml = (
+        ^kubectl -n monitoring create configmap lab-root-ca
+            $"--from-file=root-ca.crt=($root)" --dry-run=client -o yaml
+    )
+    kubectl-apply $configmap_yaml "configmap monitoring/lab-root-ca"
+    lab pass "configmap monitoring/lab-root-ca"
 }
 
 # S3 credentials and Kopia repository password for Velero. The backup

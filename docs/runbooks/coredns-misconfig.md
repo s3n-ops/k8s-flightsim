@@ -68,4 +68,6 @@ kubectl run t --rm -it --restart=Never --image=busybox:1.37 -- nslookup kubernet
 ## Prevention
 
 - Manage the CoreDNS configuration through GitOps, with review.
-- A blackbox probe that resolves a service name regularly.
+- blackbox-exporter resolves `kubernetes.default.svc.cluster.local`
+  every 30 seconds. After two minutes of failures, the alert
+  `CoreDNSResolutionFailing` goes to ntfy.

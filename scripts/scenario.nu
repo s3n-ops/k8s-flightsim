@@ -7,7 +7,8 @@
 #   scenario.nu solution <id>   print the matching runbook
 #
 # A scenario is a directory scenarios/<id>/ with:
-#   README.md  task; front matter with title, type, level, runbook
+#   README.md  task; front matter with title, type, level, runbook and
+#              optionally alert, the alerts monitoring should raise
 #   break.nu   injects the fault (optional for pure drills)
 #   verify.nu  exits 0 when the task is solved
 #   hint.md    optional hint
@@ -51,6 +52,58 @@ def front-matter [scenario_path: string]: nothing -> record {
     | reduce --fold {} {|row, fields| $fields | insert $row.key $row.value }
 }
 
+# Alert names from the front matter field "alert", comma separated.
+def expected-alerts [scenario_path: string]: nothing -> list<string> {
+    front-matter $scenario_path
+    | get -o alert
+    | default ""
+    | split row ","
+    | each {|alert| $alert | str trim }
+    | where {|alert| $alert != "" }
+}
+
+# File that holds the start time of a scenario run.
+def started-file-path [name: string]: nothing -> string {
+    lab data-dir | path join "scenarios" $"($name).started"
+}
+
+# Reports whether monitoring raised the expected alerts since the scenario
+# started, and whether they have cleared. Informational only: whether the
+# task is solved is up to verify.nu.
+def report-alerts [scenario_path: string]: nothing -> nothing {
+    let alerts = (expected-alerts $scenario_path)
+    if ($alerts | is-empty) { return }
+    let name = ($scenario_path | path basename)
+    let started_file_path = (started-file-path $name)
+    # Without a start time, look back six hours.
+    let window_seconds = if ($started_file_path | path exists) {
+        let started = (open --raw $started_file_path | str trim | into int)
+        [((date now | format date "%s" | into int) - $started) 60] | math max
+    } else { 6 * 3600 }
+
+    for alert in $alerts {
+        let seen = (lab prometheus-query $"max_over_time\(ALERTS{alertname=\"($alert)\"}[($window_seconds)s]\)")
+        if $seen == null {
+            lab info "Prometheus not reachable, alert check skipped (monitoring runs from the snapshot platform on)"
+            return
+        }
+        let states = ($seen | get -o metric.alertstate | default [] | uniq)
+        if "firing" in $states {
+            lab pass $"monitoring raised ($alert)"
+        } else if "pending" in $states {
+            lab info $"($alert) was pending, the fault was fixed before it fired"
+        } else {
+            lab info $"monitoring did not raise ($alert) during the scenario"
+        }
+        let firing = (lab prometheus-query $"ALERTS{alertname=\"($alert)\",alertstate=\"firing\"}" | default [])
+        if ($firing | is-empty) {
+            lab pass $"($alert) is not firing"
+        } else {
+            lab info $"($alert) is still firing, it clears after the next rule evaluations"
+        }
+    }
+}
+
 def body [scenario_path: string]: nothing -> string {
     let lines = (readme-lines $scenario_path)
     $lines | skip (($lines | front-matter-end) + 1) | str join "\n"
@@ -84,6 +137,9 @@ def "main start" [
     let name = ($scenario_path | path basename)
     lab info $"scenario ($name): (front-matter $scenario_path | get title)"
     let break_file_path = ($scenario_path | path join "break.nu")
+    let started_file_path = (started-file-path $name)
+    mkdir ($started_file_path | path dirname)
+    date now | format date "%s" | save --force $started_file_path
     if ($break_file_path | path exists) {
         lab info "injecting fault"
         ^nu $break_file_path
@@ -91,6 +147,10 @@ def "main start" [
     print ""
     print (body $scenario_path)
     print ""
+    let alerts = (expected-alerts $scenario_path)
+    if ($alerts | is-not-empty) {
+        lab info $"alerts arrive in ntfy: https://ntfy.k8s-flightsim.internal/k8s-flightsim-alerts"
+    }
     lab info $"check your work: just verify ($name)"
 }
 
@@ -100,10 +160,14 @@ def "main verify" [
 ]: nothing -> nothing {
     let scenario_path = (resolve $id)
     let name = ($scenario_path | path basename)
-    try {
+    let solved = try {
         ^nu ($scenario_path | path join "verify.nu")
+        true
+    } catch { false }
+    report-alerts $scenario_path
+    if $solved {
         lab pass $"scenario ($name) solved"
-    } catch {
+    } else {
         lab fail $"scenario ($name) not solved yet"
         exit 1
     }

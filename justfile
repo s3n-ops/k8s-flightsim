@@ -93,6 +93,10 @@ argocd-password:
 miniflux-password:
     @open --raw '{{ data_dir }}/secrets/miniflux-admin-password' | str trim
 
+# Grafana admin password (user admin), created by just secrets
+grafana-password:
+    @open --raw '{{ data_dir }}/secrets/grafana-admin-password' | str trim
+
 # URL of the Argo CD UI (through the lab gateway)
 argocd-ui:
     @print "https://argocd.k8s-flightsim.internal"

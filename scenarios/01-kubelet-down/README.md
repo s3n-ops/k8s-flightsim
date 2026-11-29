@@ -3,6 +3,7 @@ title: Worker reports NotReady
 type: incident
 level: easy
 runbook: docs/runbooks/node-notready-kubelet.md
+alert: KubeNodeNotReady
 ---
 ## Situation
 

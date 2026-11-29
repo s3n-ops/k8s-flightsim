@@ -16,5 +16,6 @@ shows which runbooks have a scenario that reproduces the problem.
 | [Prometheus cannot scrape the control plane](control-plane-metrics.md) | Monitoring | none yet |
 | [Backups are overdue or failing](backup-failing.md) | Backup | none yet |
 | [Miniflux burns its error budget](slo-burn.md) | Workload | none yet |
+| [A certificate is not ready or expires soon](certificate-expiring.md) | Network | none yet |
 
 New runbook: copy [`_template.md`](_template.md).

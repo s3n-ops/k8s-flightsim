@@ -30,65 +30,6 @@ Calico.
 | Backup and recovery | VM snapshots, Velero with Kopia, PostgreSQL with Barman and point-in-time restore, encrypted etcd and PKI archives ([Backup and recovery](#backup-and-recovery)) |
 | Practice | Scenarios that break the cluster on purpose, `just verify`, runbooks with diagnosis and fix ([Scenarios](#scenarios)) |
 
-## Topology
-
-```mermaid
-flowchart TB
-    host["Workstation<br/>just, kubectl, Terraform, Ansible"]
-    apivip["API VIP 10.17.3.10<br/>api.k8s-flightsim.internal"]
-    gwvip["Gateway VIP 10.17.3.100<br/>*.k8s-flightsim.internal"]
-
-    subgraph net["libvirt network k8s-flightsim, 10.17.3.0/24"]
-        subgraph workers["Workers, Envoy proxies"]
-            w1["w1 .21"]
-            w2["w2 .22"]
-            w3["w3 .23"]
-        end
-        subgraph cp["Control plane, stacked etcd, kube-vip"]
-            cp1["cp1 .11<br/>etcd, API server"]
-            cp2["cp2 .12<br/>etcd, API server"]
-            cp3["cp3 .13<br/>etcd, API server"]
-        end
-    end
-
-    host --> apivip & gwvip
-    apivip --> cp
-    gwvip --> workers
-    cp1 ~~~ cp2 ~~~ cp3
-    w1 ~~~ w2 ~~~ w3
-```
-
-[kube-vip](https://kube-vip.io) runs on the control plane nodes and
-announces both virtual IPs by
-[ARP](https://en.wikipedia.org/wiki/Address_Resolution_Protocol). The API
-VIP leads to the API servers, the gateway VIP to the Envoy proxies on the
-workers.
-
-| Role | Count | vCPU | RAM | Disk |
-|---|---|---|---|---|
-| Control plane | 3 | 2 | 3.5 GiB | 20 GiB |
-| Worker | 3 | 2 | 3.5 GiB | 30 GiB |
-| **Total** | 6 | 12 | 21 GiB | 150 GiB (thin provisioned) |
-
-Sizes and addresses are in `terraform/variables.tf`. `just usage` shows
-how much of the pool is in use.
-
-The lab network serves DNS for `k8s-flightsim.internal`. `api` and the
-node names have their own records. Every other name points to the gateway
-VIP. libvirt registers the domain with systemd-resolved on the host, so
-the host resolves lab names without any configuration of its own.
-
-| Component | Pinned in |
-|---|---|
-| Ubuntu LTS, minimal cloud image | `terraform/variables.tf` |
-| Kubernetes, including the upgrade target | `ansible/group_vars/all.yml` |
-| containerd | Ubuntu package |
-| Calico, kube-vip | `ansible/group_vars/all.yml` |
-| Terraform provider dmacvicar/libvirt | `terraform/versions.tf` |
-| Everything Argo CD deploys | the GitOps repository |
-
-Versions are pinned only in these files, never in this README.
-
 ## Requirements
 
 - Linux with KVM and libvirt 10.1 or later (`qemu:///system`), user in the
@@ -234,6 +175,8 @@ just down               # delete everything, snapshots included
 | Grafana | <https://grafana.k8s-flightsim.internal> | `admin`, password from `just grafana-password` |
 | ntfy | <https://ntfy.k8s-flightsim.internal/k8s-flightsim-alerts> | none |
 
+The names resolve through the lab DNS, see [Topology](#topology).
+
 All four run behind Envoy Gateway with certificates from the lab CA. After
 `just pki trust`, browsers that use the updated trust stores show no
 certificate warning. There is no Kubernetes Dashboard. Use `kubectl` and
@@ -274,6 +217,65 @@ argocd login argocd.k8s-flightsim.internal --grpc-web --username operator --pass
 argocd app list
 argocd app sync miniflux
 ```
+
+## Topology
+
+```mermaid
+flowchart TB
+    host["Workstation<br/>just, kubectl, Terraform, Ansible"]
+    apivip["API VIP 10.17.3.10<br/>api.k8s-flightsim.internal"]
+    gwvip["Gateway VIP 10.17.3.100<br/>*.k8s-flightsim.internal"]
+
+    subgraph net["libvirt network k8s-flightsim, 10.17.3.0/24"]
+        subgraph workers["Workers, Envoy proxies"]
+            w1["w1 .21"]
+            w2["w2 .22"]
+            w3["w3 .23"]
+        end
+        subgraph cp["Control plane, stacked etcd, kube-vip"]
+            cp1["cp1 .11<br/>etcd, API server"]
+            cp2["cp2 .12<br/>etcd, API server"]
+            cp3["cp3 .13<br/>etcd, API server"]
+        end
+    end
+
+    host --> apivip & gwvip
+    apivip --> cp
+    gwvip --> workers
+    cp1 ~~~ cp2 ~~~ cp3
+    w1 ~~~ w2 ~~~ w3
+```
+
+[kube-vip](https://kube-vip.io) runs on the control plane nodes and
+announces both virtual IPs by
+[ARP](https://en.wikipedia.org/wiki/Address_Resolution_Protocol). The API
+VIP leads to the API servers, the gateway VIP to the Envoy proxies on the
+workers.
+
+| Role | Count | vCPU | RAM | Disk |
+|---|---|---|---|---|
+| Control plane | 3 | 2 | 3.5 GiB | 20 GiB |
+| Worker | 3 | 2 | 3.5 GiB | 30 GiB |
+| **Total** | 6 | 12 | 21 GiB | 150 GiB (thin provisioned) |
+
+Sizes and addresses are in `terraform/variables.tf`. `just usage` shows
+how much of the pool is in use.
+
+The lab network serves DNS for `k8s-flightsim.internal`. `api` and the
+node names have their own records. Every other name points to the gateway
+VIP. libvirt registers the domain with systemd-resolved on the host, so
+the host resolves lab names without any configuration of its own.
+
+| Component | Pinned in |
+|---|---|
+| Ubuntu LTS, minimal cloud image | `terraform/variables.tf` |
+| Kubernetes, including the upgrade target | `ansible/group_vars/all.yml` |
+| containerd | Ubuntu package |
+| Calico, kube-vip | `ansible/group_vars/all.yml` |
+| Terraform provider dmacvicar/libvirt | `terraform/versions.tf` |
+| Everything Argo CD deploys | the GitOps repository |
+
+Versions are pinned only in these files, never in this README.
 
 ## Scenarios
 

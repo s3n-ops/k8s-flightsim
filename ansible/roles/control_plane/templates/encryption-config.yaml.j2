@@ -1,0 +1,13 @@
+# Secrets are encrypted in etcd with this key. identity reads Secrets
+# written before the encryption was enabled, until they are rewritten.
+apiVersion: apiserver.config.k8s.io/v1
+kind: EncryptionConfiguration
+resources:
+  - resources:
+      - secrets
+    providers:
+      - secretbox:
+          keys:
+            - name: key1
+              secret: {{ control_plane_encryption_key }}
+      - identity: {}

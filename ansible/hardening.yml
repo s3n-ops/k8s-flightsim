@@ -1,0 +1,121 @@
+---
+# Enables the audit log and the encryption of Secrets on a running cluster
+# (just harden). New clusters get both from kubeadm init. One API server
+# restarts at a time, the other two keep serving.
+
+- name: Hardening files on every control plane node
+  hosts: control_plane
+  become: true
+  tasks:
+    - name: Audit policy, audit log directory and encryption configuration
+      ansible.builtin.include_role:
+        name: control_plane
+        tasks_from: hardening_files
+
+- name: Add the API server settings to the cluster configuration
+  hosts: control_plane[0]
+  become: true
+  tasks:
+    - name: Read the cluster configuration
+      ansible.builtin.command: >-
+        kubectl --kubeconfig {{ admin_kubeconfig }} -n kube-system
+        get configmap kubeadm-config -o jsonpath={.data.ClusterConfiguration}
+      register: hardening_cluster_config
+      changed_when: false
+      check_mode: false
+
+    - name: Build the new cluster configuration
+      ansible.builtin.set_fact:
+        hardening_new_config: >-
+          {{ hardening_old_config | combine({'apiServer': hardening_old_config.apiServer
+             | combine({'extraArgs': api_server_hardening_args,
+                        'extraVolumes': api_server_hardening_volumes})}) }}
+      vars:
+        hardening_old_config: "{{ hardening_cluster_config.stdout | from_yaml }}"
+
+    - name: Write the patch for kubeadm-config
+      ansible.builtin.copy:
+        content: "{{ {'data': {'ClusterConfiguration': hardening_new_config | to_nice_yaml(indent=2)}} | to_json }}"
+        dest: /etc/kubernetes/kubeadm-config-patch.json
+        mode: "0600"
+      when: (hardening_cluster_config.stdout | from_yaml) != hardening_new_config
+
+    - name: Patch kubeadm-config
+      ansible.builtin.command: >-
+        kubectl --kubeconfig {{ admin_kubeconfig }} -n kube-system
+        patch configmap kubeadm-config --type merge --patch-file /etc/kubernetes/kubeadm-config-patch.json
+      when: (hardening_cluster_config.stdout | from_yaml) != hardening_new_config
+      changed_when: true
+
+- name: Restart the API servers one at a time
+  hosts: control_plane
+  serial: 1
+  become: true
+  tasks:
+    - name: Check whether the API server already runs with the settings
+      ansible.builtin.command: grep -c encryption-provider-config /etc/kubernetes/manifests/kube-apiserver.yaml
+      register: hardening_manifest
+      changed_when: false
+      check_mode: false
+      failed_when: hardening_manifest.rc > 1
+
+    - name: Render the control plane manifests again
+      when: hardening_manifest.stdout == "0"
+      block:
+        # Outside manifests/: the kubelet starts every file in there.
+        - name: Keep the old API server manifest
+          ansible.builtin.copy:
+            src: /etc/kubernetes/manifests/kube-apiserver.yaml
+            dest: /etc/kubernetes/kube-apiserver.yaml.pre-hardening
+            remote_src: true
+            mode: "0600"
+            force: false
+
+        - name: Dry run
+          ansible.builtin.command: >-
+            kubeadm upgrade node phase control-plane
+            --etcd-upgrade=false --certificate-renewal=false --dry-run
+          changed_when: false
+          check_mode: false
+
+        - name: Render the manifests from the cluster configuration
+          ansible.builtin.command: >-
+            kubeadm upgrade node phase control-plane
+            --etcd-upgrade=false --certificate-renewal=false
+          changed_when: true
+
+    - name: Wait for the new API server process
+      ansible.builtin.shell: set -o pipefail && pgrep -af kube-apiserver | grep -c encryption-provider-config
+      args:
+        executable: /bin/bash
+      register: hardening_process
+      until: hardening_process.rc == 0
+      retries: 36
+      delay: 5
+      changed_when: false
+
+    - name: Wait until this API server is ready
+      ansible.builtin.command: >-
+        kubectl --kubeconfig {{ admin_kubeconfig }} --server https://{{ ansible_host }}:6443
+        get --raw /readyz
+      register: hardening_ready
+      until: hardening_ready.rc == 0
+      retries: 36
+      delay: 5
+      changed_when: false
+
+- name: Encrypt the existing Secrets
+  hosts: control_plane[0]
+  become: true
+  tasks:
+    # A Secret is encrypted when it is written. Replacing every Secret with
+    # itself writes it again.
+    - name: Write every Secret again
+      ansible.builtin.shell: >-
+        set -o pipefail &&
+        kubectl --kubeconfig {{ admin_kubeconfig }} get secrets -A -o json
+        | kubectl --kubeconfig {{ admin_kubeconfig }} replace -f -
+      args:
+        executable: /bin/bash
+      changed_when: true
+      no_log: true

@@ -1,0 +1,42 @@
+# Audit policy of the API server. The first matching rule decides.
+# Writes are logged with who, what and when (Metadata). Request and
+# response bodies are never logged, so no Secret value reaches the log.
+apiVersion: audit.k8s.io/v1
+kind: Policy
+omitStages:
+  - RequestReceived
+rules:
+  # Health checks and API discovery.
+  - level: None
+    nonResourceURLs:
+      - /healthz*
+      - /livez*
+      - /readyz*
+      - /version
+      - /metrics
+      - /api
+      - /api/*
+      - /apis
+      - /apis/*
+      - /openapi/*
+  # Leader election and events: many requests, no audit value.
+  - level: None
+    resources:
+      - group: coordination.k8s.io
+        resources: ["leases"]
+      - group: ""
+        resources: ["events"]
+      - group: events.k8s.io
+        resources: ["events"]
+  # Secrets and tokens: every access, reads included, without content.
+  - level: Metadata
+    resources:
+      - group: ""
+        resources: ["secrets", "serviceaccounts/token"]
+      - group: authentication.k8s.io
+        resources: ["tokenreviews"]
+  # Other reads are not logged.
+  - level: None
+    verbs: ["get", "list", "watch"]
+  # Every other request, all writes among them.
+  - level: Metadata

@@ -51,6 +51,21 @@ def ensure-etcd-backup-key []: nothing -> nothing {
     lab pass $"created: (lab display-path $file_path)"
 }
 
+# Reports the key that encrypts Secrets in etcd, or creates it. Ansible
+# creates it as well, because just up runs before just secrets. An
+# existing key is never overwritten: the API server needs it to read the
+# Secrets.
+def ensure-etcd-encryption-key []: nothing -> nothing {
+    let file_path = (lab secrets-path | path join "etcd-encryption-key")
+    if ($file_path | path exists) {
+        lab info $"exists: (lab display-path $file_path)"
+        return
+    }
+    random binary 32 | encode base64 | save $file_path
+    ^chmod "600" $file_path
+    lab pass $"created: (lab display-path $file_path)"
+}
+
 # Applies a rendered manifest and fails with kubectl's message on error.
 def kubectl-apply [manifest: string, what: string]: nothing -> nothing {
     let result = ($manifest | ^kubectl apply -f - | complete)
@@ -157,8 +172,10 @@ def print-key-warning []: nothing -> nothing {
     print $"       Back up (lab display-path (lab data-dir)) together with the host."
     print "       Without velero-repo-password, no volume backup can be restored."
     print "       Without etcd-backup-age-key, no etcd archive can be restored."
+    print "       Without etcd-encryption-key, the Secrets in etcd cannot be read."
     print "       For a new value, delete its file and run just secrets again."
     print "       Older backups still need the old value."
+    print "       Never replace etcd-encryption-key while the cluster uses it."
 }
 
 # Creates all Secrets the GitOps repository references.
@@ -167,6 +184,7 @@ def main []: nothing -> nothing {
     ^chmod "700" (lab data-dir) (lab secrets-path)
     for name in $VALUES { ensure-value $name }
     ensure-etcd-backup-key
+    ensure-etcd-encryption-key
     print-key-warning
 
     lab info "waiting for the API server"

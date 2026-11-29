@@ -69,7 +69,7 @@ repository).
    just secrets
    ```
 
-3. Disk full: free space in `backup_path` (see
+3. Disk full: free space in `s3_backup_path` (see
    `~/.config/k8s-flightsim/backup.toml`), or keep fewer Velero backups:
 
    ```bash

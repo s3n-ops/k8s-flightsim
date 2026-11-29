@@ -27,6 +27,19 @@ export def data-dir []: nothing -> string {
     )
 }
 
+# Generated credentials, created by just secrets.
+export def secrets-path []: nothing -> string { data-dir | path join "secrets" }
+
+# age key that encrypts and decrypts the etcd backup archives.
+export def etcd-backup-key-path []: nothing -> string { secrets-path | path join "etcd-backup-age-key" }
+
+# A path for messages, with the home directory shortened to ~.
+export def display-path [path: string]: nothing -> string {
+    if ($path | str starts-with $env.HOME) {
+        $"~($path | str substring ($env.HOME | str length)..)"
+    } else { $path }
+}
+
 export-env {
     $env.KUBECONFIG = ($env.KUBECONFIG? | default (data-dir | path join "kubeconfig"))
 }
@@ -48,6 +61,9 @@ export def info [message: string]: nothing -> nothing { print $"(ansi blue_bold)
 export def pass [message: string]: nothing -> nothing { print $"(ansi green_bold)[OK](ansi reset) ($message)" }
 # Prints a failed check.
 export def fail [message: string]: nothing -> nothing { print $"(ansi red_bold)[FAIL](ansi reset) ($message)" }
+
+# Prints a warning.
+export def warn [message: string]: nothing -> nothing { print $"(ansi yellow_bold)[WARN](ansi reset) ($message)" }
 
 # Prints the result of one check and returns it.
 export def check [
@@ -183,12 +199,53 @@ const S3_BUCKETS = ["velero" "cnpg"]
 # Name of the transient user unit.
 export def s3-unit []: nothing -> string { $"(prefix)-s3" }
 
-# Backup directory from backup.toml, empty when not configured.
-export def backup-path []: nothing -> string {
+# A directory from backup.toml, empty when not configured.
+def backup-setting [key: string]: nothing -> string {
     let config_file_path = (config-dir | path join "backup.toml")
     if not ($config_file_path | path exists) { return "" }
-    let path = (open $config_file_path | get backup_path? | default "" | str trim)
+    let path = (open $config_file_path | get -o $key | default "" | str trim)
     if ($path | is-empty) { "" } else { $path | path expand }
+}
+
+# Backup directory served as S3, empty when not configured.
+export def s3-backup-path []: nothing -> string {
+    let path = (backup-setting "s3_backup_path")
+    if ($path | is-not-empty) { return $path }
+    # backup_path is the former name of the key.
+    let old = (backup-setting "backup_path")
+    if ($old | is-not-empty) { warn "backup.toml: rename backup_path to s3_backup_path" }
+    $old
+}
+
+# Directory of the encrypted etcd and PKI archives, empty when not
+# configured. It lies outside s3_backup_path, out of the cluster's reach.
+export def etcd-backup-path []: nothing -> string { backup-setting "etcd_backup_path" }
+
+# Settings from pki.toml (skeleton: conf/pki.skel.toml).
+export def pki-config []: nothing -> record {
+    let file = (config-dir | path join "pki.toml")
+    let defaults = {age_recipients: [], age_recipients_file: "", age_identity_file: ""}
+    if ($file | path exists) { $defaults | merge (open $file) } else { $defaults }
+}
+
+# age arguments for the recipients in pki.toml, empty when none are set.
+# The root CA key and the etcd backups are encrypted to them.
+export def age-recipient-args []: nothing -> list<string> {
+    let config = (pki-config)
+    let inline = ($config.age_recipients | where {|key| ($key | str trim) != "" })
+    for key in $inline {
+        if not (($key starts-with "age1") or ($key starts-with "ssh-")) {
+            error make --unspanned {msg: $"pki.toml: ($key | str substring 0..11)... is not an age or SSH public key"}
+        }
+    }
+    let file_args = if ($config.age_recipients_file | is-empty) { [] } else {
+        let path = ($config.age_recipients_file | path expand)
+        if not ($path | path exists) {
+            error make --unspanned {msg: $"pki.toml: age_recipients_file ($path) does not exist"}
+        }
+        ["--recipients-file" $path]
+    }
+    ($inline | each {|key| ["--recipient" $key] } | flatten) ++ $file_args
 }
 
 # Address of the host on the lab network, from the libvirt definition.
@@ -207,7 +264,7 @@ export def s3-state []: nothing -> string {
 # Starts the backup target unless it runs or is not configured.
 export def s3-start []: nothing -> nothing {
     if (s3-state) == "active" { return }
-    let path = (backup-path)
+    let path = (s3-backup-path)
     let secrets_path = (data-dir | path join "secrets")
     let key_file_paths = (
         ["velero-s3-access-key" "velero-s3-secret-key"]
@@ -215,7 +272,7 @@ export def s3-start []: nothing -> nothing {
     )
     let rclone = (which rclone)
     if ($path | is-empty) or ($rclone | is-empty) or ($key_file_paths | any {|file_path| not ($file_path | path exists) }) {
-        info "backup target not started: needs backup_path in backup.toml, rclone and just secrets"
+        info "backup target not started: needs s3_backup_path in backup.toml, rclone and just secrets"
         return
     }
     for bucket in $S3_BUCKETS { mkdir ($path | path join $bucket) }

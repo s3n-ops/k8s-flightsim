@@ -121,7 +121,7 @@ snapshot-delete name:
 
 # Backups
 
-# Back up the cluster with Velero, asks first
+# Back up the cluster (Velero, database, etcd and PKI), asks first
 backup name="":
     nu scripts/backup.nu create {{ name }}
 

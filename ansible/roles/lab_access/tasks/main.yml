@@ -1,0 +1,59 @@
+---
+# RBAC for the lab groups and one kubeconfig per group on the workstation.
+# Runs on the first control plane node, which holds admin.conf and the CA.
+
+- name: Copy the lab RBAC manifest
+  ansible.builtin.copy:
+    src: rbac.yaml
+    dest: /etc/kubernetes/lab-rbac.yaml
+    mode: "0644"
+
+- name: Apply the lab RBAC
+  ansible.builtin.command: kubectl --kubeconfig {{ admin_kubeconfig }} apply -f /etc/kubernetes/lab-rbac.yaml
+  register: lab_access_rbac
+  changed_when: "' created' in lab_access_rbac.stdout or ' configured' in lab_access_rbac.stdout"
+
+# kubeadm writes the API endpoint and the cluster name from this file into
+# the kubeconfig. Without it, it would use this node's address.
+- name: Read the cluster configuration
+  ansible.builtin.command: >-
+    kubectl --kubeconfig {{ admin_kubeconfig }} -n kube-system
+    get configmap kubeadm-config -o jsonpath={.data.ClusterConfiguration}
+  register: lab_access_cluster_config
+  changed_when: false
+
+- name: Write the cluster configuration for kubeadm
+  ansible.builtin.copy:
+    content: "{{ lab_access_cluster_config.stdout }}"
+    dest: /etc/kubernetes/lab-access-cluster-config.yaml
+    mode: "0600"
+
+- name: Issue the lab kubeconfigs
+  ansible.builtin.command: >-
+    kubeadm kubeconfig user
+    --config /etc/kubernetes/lab-access-cluster-config.yaml
+    --client-name {{ item.user }}
+    --org {{ item.group }}
+    --validity-period {{ lab_access_validity }}
+  loop: "{{ lab_access_kubeconfigs }}"
+  register: lab_access_issued
+  changed_when: true
+  no_log: true
+
+- name: Create the local data directory
+  ansible.builtin.file:
+    path: "{{ local_data_dir }}"
+    state: directory
+    mode: "0700"
+  become: false
+  delegate_to: localhost
+
+- name: Write the lab kubeconfigs to the workstation
+  ansible.builtin.copy:
+    content: "{{ item.stdout }}"
+    dest: "{{ local_data_dir }}/{{ item.item.file }}"
+    mode: "0600"
+  loop: "{{ lab_access_issued.results }}"
+  become: false
+  delegate_to: localhost
+  no_log: true

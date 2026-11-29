@@ -85,6 +85,7 @@ def "main revert" [
     lab start-cluster
     lab info "waiting for the API server"
     lab wait-api
+    lab apply-lab-rbac
 }
 
 # Deletes one snapshot on every node.

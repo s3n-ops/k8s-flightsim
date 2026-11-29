@@ -71,24 +71,3 @@
     control_plane_join_cmd: "{{ control_plane_token.stdout }}"
     control_plane_cert_key: "{{ control_plane_certs.stdout_lines | last }}"
   no_log: true
-
-- name: Create the local data directory
-  ansible.builtin.file:
-    path: "{{ local_kubeconfig | dirname }}"
-    state: directory
-    mode: "0700"
-  become: false
-  delegate_to: localhost
-
-- name: Fetch admin kubeconfig to the workstation
-  ansible.builtin.fetch:
-    src: "{{ admin_kubeconfig }}"
-    dest: "{{ local_kubeconfig }}"
-    flat: true
-
-- name: Restrict local kubeconfig permissions
-  ansible.builtin.file:
-    path: "{{ local_kubeconfig }}"
-    mode: "0600"
-  become: false
-  delegate_to: localhost

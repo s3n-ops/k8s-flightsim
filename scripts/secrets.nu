@@ -12,7 +12,15 @@ const VALUES = [
     "velero-s3-access-key"
     "velero-s3-secret-key"
     "velero-repo-password"
+    "argocd-operator-password"
+    "argocd-viewer-password"
 ]
+
+# Local Argo CD accounts, defined in bootstrap/argocd of the GitOps repo.
+const ARGOCD_ACCOUNTS = ["operator" "viewer"]
+# htpasswd for the bcrypt hashes of the Argo CD passwords, so the host
+# needs no bcrypt tool.
+const BCRYPT_IMAGE = "httpd:2.4.66-alpine"
 
 # Path of a stored value. ensure-value creates it first.
 def value-file-path [name: string]: nothing -> string { lab secrets-path | path join $name }
@@ -68,6 +76,80 @@ def apply-secret [
     lab pass $"secret ($secret.namespace)/($secret.name)"
 }
 
+# bcrypt hash of a password, computed in a short-lived pod. The password
+# reaches htpasswd on stdin, never as an argument.
+def bcrypt-hash [password_file_path: string]: nothing -> string {
+    let overrides = ({
+        spec: {
+            securityContext: {runAsNonRoot: true, runAsUser: 65534, seccompProfile: {type: "RuntimeDefault"}}
+            containers: [{
+                name: "bcrypt"
+                image: $BCRYPT_IMAGE
+                command: ["htpasswd" "-niBC" "10" "account"]
+                stdin: true
+                stdinOnce: true
+                securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: ["ALL"]}}
+            }]
+        }
+    } | to json --raw)
+    let result = (
+        open --raw $password_file_path
+        | str trim
+        | ^kubectl -n argocd run $"bcrypt-(random int 100000..999999)" "--rm" "-i" "--quiet"
+            "--restart=Never" $"--image=($BCRYPT_IMAGE)" $"--overrides=($overrides)"
+        | complete
+    )
+    let hash = ($result.stdout | str trim | parse "account:{hash}" | get -o 0.hash | default "")
+    if $result.exit_code != 0 or not ($hash starts-with "$2") {
+        error make --unspanned {msg: $"bcrypt pod failed: ($result.stderr | str trim)"}
+    }
+    $hash
+}
+
+# Sets the passwords of the local Argo CD accounts in argocd-secret. A
+# hash is kept next to its password and computed again only when the
+# password file is newer, so a repeated run changes nothing and keeps the
+# Argo CD sessions valid.
+def apply-argocd-accounts []: nothing -> nothing {
+    if (^kubectl -n argocd get secret argocd-secret | complete).exit_code != 0 {
+        lab info "Argo CD not installed yet, skipping its accounts (just argocd sets them)"
+        return
+    }
+    let data = (
+        $ARGOCD_ACCOUNTS
+        | each {|account|
+            let password_file_path = (value-file-path $"argocd-($account)-password")
+            let hash_file_path = $"($password_file_path).bcrypt"
+            let stale = (
+                not ($hash_file_path | path exists)
+                or ((ls $password_file_path | get 0.modified) > (ls $hash_file_path | get 0.modified))
+            )
+            if $stale {
+                bcrypt-hash $password_file_path | save --force $hash_file_path
+                ^chmod "600" $hash_file_path
+            }
+            let mtime = (ls $password_file_path | get 0.modified | date to-timezone UTC | format date "%Y-%m-%dT%H:%M:%SZ")
+            {
+                $"accounts.($account).password": (open --raw $hash_file_path | str trim)
+                $"accounts.($account).passwordMtime": $mtime
+            }
+        }
+        | reduce {|it, acc| $acc | merge $it }
+    )
+    let patch = ({stringData: $data} | to json --raw)
+    let result = (^kubectl -n argocd patch secret argocd-secret --type merge -p $patch | complete)
+    if $result.exit_code != 0 {
+        error make --unspanned {msg: $"patching argocd-secret failed: ($result.stderr | str trim)"}
+    }
+    lab pass $"argo cd accounts: ($ARGOCD_ACCOUNTS | str join ', ')"
+}
+
+# Sets the Argo CD account passwords only. just argocd calls it.
+def "main argocd" []: nothing -> nothing {
+    for account in $ARGOCD_ACCOUNTS { ensure-value $"argocd-($account)-password" }
+    apply-argocd-accounts
+}
+
 # Short form of the warning in the README, section "Files outside the
 # repository".
 def print-key-warning []: nothing -> nothing {
@@ -113,6 +195,7 @@ def main []: nothing -> nothing {
     apply-lab-root-ca
     apply-velero
     apply-cnpg-s3
+    apply-argocd-accounts
 }
 
 # Intermediate CA for the cert-manager ClusterIssuer lab-ca. tls.crt holds

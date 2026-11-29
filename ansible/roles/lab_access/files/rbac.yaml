@@ -1,0 +1,79 @@
+# Access groups of the lab. kubeadm kubeconfig user writes the group as O
+# into the client certificate, the API server reads it as a group.
+#
+#   lab:operators  cluster-admin, for the just recipes that write
+#   lab:viewers    read everything except Secrets, for daily use
+#
+# admin.conf (kubeadm:cluster-admins) stays on the control plane nodes as
+# the break-glass account.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: lab-operators
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: cluster-admin
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: Group
+    name: lab:operators
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: lab-viewers
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: view
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: Group
+    name: lab:viewers
+---
+# view covers the namespaced core and app resources. This adds the
+# cluster-scoped ones and the custom resources of the lab. Secrets stay
+# out: they live in the core group, which is listed resource by resource.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: lab-viewer
+rules:
+  - apiGroups: [""]
+    resources: [nodes, persistentvolumes]
+    verbs: [get, list, watch]
+  - apiGroups:
+      - acme.cert-manager.io
+      - admissionregistration.k8s.io
+      - apiextensions.k8s.io
+      - argoproj.io
+      - barmancloud.cnpg.io
+      - cert-manager.io
+      - crd.projectcalico.org
+      - gateway.envoyproxy.io
+      - gateway.networking.k8s.io
+      - monitoring.coreos.com
+      - networking.k8s.io
+      - node.k8s.io
+      - operator.tigera.io
+      - postgresql.cnpg.io
+      - rbac.authorization.k8s.io
+      - scheduling.k8s.io
+      - storage.k8s.io
+      - velero.io
+    resources: ["*"]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: lab-viewer
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: lab-viewer
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: Group
+    name: lab:viewers

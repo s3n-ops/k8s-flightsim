@@ -86,6 +86,10 @@ secrets:
 
 # Install Argo CD, its projects and the root application from the GitOps repo
 argocd:
+    # The AppProjects need the Argo CD CRDs from the same manifest. Apply
+    # the CRDs first and wait until the API serves them.
+    let manifest = (^kubectl kustomize '{{ gitops }}/bootstrap/argocd'); $manifest | from yaml | where kind == "CustomResourceDefinition" | each {|crd| $crd | to yaml } | str join "---\n" | ^kubectl apply --server-side --force-conflicts -f -
+    kubectl wait --for=condition=Established crd/applications.argoproj.io crd/applicationsets.argoproj.io crd/appprojects.argoproj.io --timeout=60s
     kubectl apply --server-side --force-conflicts -k '{{ gitops }}/bootstrap/argocd'
     kubectl -n argocd rollout status deployment argocd-server --timeout=300s
     nu scripts/secrets.nu argocd

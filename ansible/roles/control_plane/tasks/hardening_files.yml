@@ -2,6 +2,17 @@
 # Files the API server reads for the audit log and the encryption of
 # Secrets. They must exist before kubeadm init, join or a re-render.
 
+# On a fresh host `just secrets` has not run yet, so the directory may be
+# missing.
+- name: Create the secrets directory on the workstation
+  ansible.builtin.file:
+    path: "{{ local_encryption_key_path | dirname }}"
+    state: directory
+    mode: "0700"
+  become: false
+  delegate_to: localhost
+  run_once: true
+
 - name: Create the encryption key on the workstation
   ansible.builtin.shell: umask 077 && openssl rand -base64 32 > {{ local_encryption_key_path | quote }}
   args:

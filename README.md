@@ -73,14 +73,21 @@ git clone https://github.com/s3n-ops/k8s-flightsim-gitops.git
 cd k8s-flightsim
 ```
 
-Create the host settings, then set `pool_path` in
-`~/.config/k8s-flightsim/host.tfvars`, and `s3_backup_path` and
-`etcd_backup_path` in `~/.config/k8s-flightsim/backup.toml`:
+`just init` creates the host settings in `~/.config/k8s-flightsim/` from
+the skeletons in `conf/`. It never overwrites an existing file. Then
+install the Ansible collections:
 
 ```bash
 just init
 ansible-galaxy collection install -r ansible/requirements.yml
 ```
+
+Edit the new files before you build the lab:
+
+- `host.tfvars`: set `pool_path`
+- `backup.toml`: set `s3_backup_path` and `etcd_backup_path`
+- `pki.toml`: add your age recipients for the root key, see
+  [Certificates](#certificates). Without recipients, `just pki init` asks for a passphrase.
 
 Build the lab:
 

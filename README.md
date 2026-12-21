@@ -39,8 +39,9 @@ Calico.
 
 ## Requirements
 
-- Linux with KVM and libvirt 10.1 or later (`qemu:///system`), user in the
-  group `libvirt`
+- Linux with KVM and libvirt 10.1 or later (`qemu:///system`) with the
+  modular daemons and `virtproxyd`, user in the group `libvirt`, see
+  [Modular libvirt daemons](#modular-libvirt-daemons)
 - systemd-resolved on the host, for the lab DNS
 - [Terraform](https://developer.hashicorp.com/terraform) 1.9 or later
 - [Ansible](https://docs.ansible.com) (`ansible-core`) with the collections
@@ -68,6 +69,37 @@ CI runs with the tool versions pinned in
 libvirt API, so building the lab needs no root permissions. Only
 `just pki trust` and `just pki untrust` run `sudo`, to change the system
 trust store.
+
+### Modular libvirt daemons
+
+k8s-flightsim requires the modular libvirt daemons and `virtproxyd`.
+libvirt is replacing the monolithic `libvirtd` with one daemon per driver,
+such as `virtqemud` and `virtnetworkd`. The Terraform provider connects
+only to the socket `/var/run/libvirt/libvirt-sock`. With the modular
+daemons, `virtproxyd` serves this socket and forwards each call to the
+right daemon. Check the mode with
+`systemctl is-active virtqemud.socket libvirtd.socket`.
+
+openSUSE Tumbleweed uses the modular daemons by default. `just host-deps`
+installs `virtproxyd` (package `libvirt-daemon-proxy`) and enables the
+sockets. See
+[SUSE: modular daemons](https://documentation.suse.com/sles/16.1/html/SLES-virtualization-libvirt/index.html#libvirt-modular-daemon).
+
+Arch Linux ships both modes, and the
+[ArchWiki](https://wiki.archlinux.org/title/Libvirt#Daemon) still starts
+`libvirtd`. Switch to the modular daemons before the first `just up`:
+shut down all VMs and run the commands below in Bash. They follow
+[libvirt: switching to modular daemons](https://libvirt.org/daemons.html#switching-to-modular-daemons).
+
+```bash
+sudo systemctl disable --now libvirtd.service libvirtd{,-ro,-admin,-tcp,-tls}.socket
+for drv in qemu network nodedev nwfilter secret storage proxy; do
+  sudo systemctl enable virt${drv}d.service
+  sudo systemctl enable --now virt${drv}d{,-ro,-admin}.socket
+done
+```
+
+VM, network and pool definitions stay in place.
 
 ## Quick start
 

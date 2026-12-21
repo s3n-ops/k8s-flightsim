@@ -13,6 +13,9 @@ const PACKAGES = [
     # KVM and libvirt (qemu:///system)
     "libvirt-daemon-qemu"
     "libvirt-client"
+    # virtproxyd: serves the legacy socket libvirt-sock, the only one the
+    # Terraform provider dials, and forwards each call to the modular daemon
+    "libvirt-daemon-proxy"
     "qemu-x86"
     "qemu-img"
     "dnsmasq"
@@ -35,6 +38,7 @@ const PACKAGES = [
 
 # Modular libvirt daemons, started on demand by their sockets.
 const DAEMONS = [
+    "virtproxyd"
     "virtqemud"
     "virtnetworkd"
     "virtstoraged"

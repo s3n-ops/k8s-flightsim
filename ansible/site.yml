@@ -44,6 +44,9 @@
   roles:
     - worker
 
+- name: Storage
+  import_playbook: storage.yml
+
 - name: Lab access
   import_playbook: kubeconfig.yml
 

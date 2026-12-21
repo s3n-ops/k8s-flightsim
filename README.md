@@ -43,7 +43,6 @@ Calico.
   group `libvirt`
 - systemd-resolved on the host, for the lab DNS
 - [Terraform](https://developer.hashicorp.com/terraform) 1.9 or later
-  ([OpenTofu](https://opentofu.org) works as well)
 - [Ansible](https://docs.ansible.com) (`ansible-core`) with the collections
   in `ansible/requirements.yml`
 - [Nushell](https://www.nushell.sh) (scripts and `justfile`),
@@ -56,6 +55,13 @@ Calico.
 - Optional: [nu-lint](https://codeberg.org/wvhulle/nu-lint) and
   [TFLint](https://github.com/terraform-linters/tflint), used by
   `just check` when installed
+
+On openSUSE Tumbleweed, `just host-deps` installs the packages, enables
+libvirt and adds you to the group `libvirt`. Given the pool path, it also
+sets the SELinux label the pool needs. It needs Nushell and just first:
+`sudo zypper install nushell just`. Tumbleweed does not package
+Terraform. With [Nix](https://nixos.org), install it into your profile:
+`NIXPKGS_ALLOW_UNFREE=1 nix profile add --impure nixpkgs#terraform`.
 
 CI runs with the tool versions pinned in
 `.github/workflows/quality.yml`. Terraform creates everything through the
@@ -269,11 +275,15 @@ announces both virtual IPs by
 VIP leads to the API servers, the gateway VIP to the Envoy proxies on the
 workers.
 
-| Role | Count | vCPU | RAM | Disk |
-|---|---|---|---|---|
-| Control plane | 3 | 2 | 3.5 GiB | 20 GiB |
-| Worker | 3 | 2 | 3.5 GiB | 30 GiB |
-| **Total** | 6 | 12 | 21 GiB | 150 GiB (thin provisioned) |
+| Role | Count | vCPU | RAM | Disk | Data disk |
+|---|---|---|---|---|---|
+| Control plane | 3 | 2 | 3.5 GiB | 20 GiB | |
+| Worker | 3 | 2 | 3.5 GiB | 30 GiB | 20 GiB |
+| **Total** | 6 | 12 | 21 GiB | 150 GiB | 60 GiB |
+
+All disks are thin provisioned. The data disk of each worker is mounted on
+`/var/lib/longhorn` and holds the [Longhorn](https://longhorn.io) volumes.
+`just storage` prepares it on a running cluster.
 
 Sizes and addresses are in `terraform/variables.tf`. `just usage` shows
 how much of the pool is in use.

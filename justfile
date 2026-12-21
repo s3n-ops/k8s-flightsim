@@ -36,6 +36,10 @@ init:
         }
     }
 
+# Install the host requirements, openSUSE Tumbleweed only (just host-deps /path/to/pool)
+host-deps pool_path="":
+    nu scripts/host-deps.nu {{ quote(pool_path) }}
+
 # Create network, volumes and VMs (Terraform)
 infra *args: _host-vars
     cd terraform; terraform init -input=false | ignore; terraform apply -var-file='{{ host_vars }}' {{ args }}
@@ -108,6 +112,10 @@ miniflux-password:
 # Grafana admin password (user admin), created by just secrets
 grafana-password:
     @open --raw '{{ data_dir }}/secrets/grafana-admin-password' | str trim
+
+# Longhorn UI on http://localhost:8000 (port-forward, no route through the gateway)
+longhorn-ui:
+    kubectl -n longhorn-system port-forward service/longhorn-frontend 8000:80
 
 # URL of the Argo CD UI (through the lab gateway)
 argocd-ui:
@@ -197,6 +205,10 @@ kubeconfig role="viewer":
 # Enable the API audit log and the encryption of Secrets on a running cluster
 harden:
     cd ansible; ansible-playbook hardening.yml
+
+# Prepare the workers for Longhorn on a running cluster (data disk, iSCSI, NFS)
+storage:
+    cd ansible; ansible-playbook storage.yml
 
 # New lab kubeconfigs, valid for 30 days, and the RBAC of the lab groups
 kubeconfig-renew:

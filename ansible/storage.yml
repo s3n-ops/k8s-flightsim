@@ -1,0 +1,9 @@
+---
+# Node prerequisites of Longhorn on the workers (just storage). Longhorn
+# runs only there: the control plane nodes keep their NoSchedule taint.
+
+- name: Longhorn node prerequisites
+  hosts: workers
+  become: true
+  roles:
+    - storage_longhorn

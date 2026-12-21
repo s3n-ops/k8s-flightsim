@@ -13,6 +13,12 @@ calico_version: "v3.33.0"
 # etcdctl/etcdutl on the control plane nodes (etcd backup drills).
 etcd_client_version: "v3.6.16"
 
+# Longhorn data disk on the workers (role storage_longhorn). Terraform
+# attaches it as vdb when data_disk_gb is set.
+longhorn_disk_device: /dev/vdb
+longhorn_disk_label: longhorn
+longhorn_data_path: /var/lib/longhorn
+
 kube_vip_version: "v1.3.1"
 kube_vip_image: "ghcr.io/kube-vip/kube-vip:{{ kube_vip_version }}"
 kube_vip_interface: enp1s0

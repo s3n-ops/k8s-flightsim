@@ -1,0 +1,84 @@
+---
+# Node prerequisites of Longhorn (v1 data engine): an iSCSI initiator for
+# the block devices, an NFS client for RWX volumes and a filesystem on the
+# data disk. Longhorn itself is deployed by Argo CD.
+
+- name: Check for the data disk
+  ansible.builtin.stat:
+    path: "{{ longhorn_disk_device }}"
+  register: storage_longhorn_disk
+
+- name: Require the data disk
+  ansible.builtin.assert:
+    that: storage_longhorn_disk.stat.exists and storage_longhorn_disk.stat.isblk
+    fail_msg: >-
+      {{ longhorn_disk_device }} is missing. Set data_disk_gb for this node
+      in terraform/variables.tf and run just infra.
+    quiet: true
+
+- name: Install iSCSI and NFS clients
+  ansible.builtin.apt:
+    name: [open-iscsi, nfs-common]
+    state: present
+    update_cache: true
+
+- name: Load kernel modules on boot
+  ansible.builtin.copy:
+    dest: /etc/modules-load.d/longhorn.conf
+    content: |
+      iscsi_tcp
+      dm_crypt
+    mode: "0644"
+
+- name: Load kernel modules now
+  community.general.modprobe:
+    name: "{{ item }}"
+    state: present
+  loop: [iscsi_tcp, dm_crypt]
+
+- name: Enable iscsid
+  ansible.builtin.systemd:
+    name: iscsid
+    enabled: true
+    state: started
+
+# multipathd claims every block device it sees, the Longhorn volumes
+# included, and then they cannot be mounted. The minimal image does not
+# ship it, but a node may get it later.
+- name: Gather package facts
+  ansible.builtin.package_facts:
+
+- name: Keep multipathd away from virtio and Longhorn devices
+  when: "'multipath-tools' in ansible_facts.packages"
+  block:
+    - name: Create the multipath config directory
+      ansible.builtin.file:
+        path: /etc/multipath/conf.d
+        state: directory
+        mode: "0755"
+
+    - name: Blacklist the devices
+      ansible.builtin.copy:
+        dest: /etc/multipath/conf.d/longhorn.conf
+        content: |
+          blacklist {
+              devnode "^vd[a-z]+"
+              devnode "^sd[a-z]+"
+          }
+        mode: "0644"
+      notify: Reload multipathd
+
+# The filesystem module never formats a device that already holds one.
+- name: Create the filesystem on the data disk
+  community.general.filesystem:
+    dev: "{{ longhorn_disk_device }}"
+    fstype: ext4
+    opts: "-L {{ longhorn_disk_label }}"
+
+- name: Mount the data disk
+  ansible.posix.mount:
+    path: "{{ longhorn_data_path }}"
+    src: "LABEL={{ longhorn_disk_label }}"
+    fstype: ext4
+    opts: defaults,noatime
+    state: mounted

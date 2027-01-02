@@ -50,9 +50,9 @@ object to the base backup. Find the primary with
 
 Most often the S3 endpoint on the host is not running or not reachable.
 It runs only together with the lab. Other causes: expired or changed S3
-credentials (`just secrets` not run after a rebuild), a full backup disk
-on the host, or a Barman folder that already holds WAL of an older
-cluster (see `serverName` in `apps/miniflux/database.yaml` of the GitOps
+credentials (`just secrets` not run after a rebuild), a full backup disk,
+an unreachable rclone remote, or a Barman folder that already holds WAL
+of an older cluster (see `serverName` in `apps/miniflux/database.yaml` of the GitOps
 repository).
 
 ## Fix
@@ -61,6 +61,19 @@ repository).
 
    ```bash
    just start
+   ```
+
+   If it reports that the backup target did not start, fix the reason it
+   names. With `s3_backup_rclone_remote` in `backup.toml`, test the remote:
+
+   ```bash
+   rclone --config ~/.config/k8s-flightsim/rclone.conf lsd <remote>:<s3_backup_path>
+   ```
+
+   If the endpoint runs but the remote fails, read its log:
+
+   ```bash
+   journalctl --user -u k8s-flightsim-s3 -n 50
    ```
 
 2. Credentials: apply them again. Existing values stay unchanged.

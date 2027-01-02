@@ -8,7 +8,8 @@
 #   backup.nu target-stop     stop the backup target (used by just down)
 #
 # The backup target is rclone on the host, serving s3_backup_path as S3
-# on the lab bridge. It runs while the lab runs, see lab start-cluster.
+# on the lab bridge, from a local directory or an rclone remote. It runs
+# while the lab runs, see lab start-cluster.
 #
 # create also saves an etcd snapshot and /etc/kubernetes/pki of one control
 # plane node to etcd_backup_path/<name>.tar.gz.age, encrypted with age to
@@ -232,7 +233,7 @@ def wait-final [kind: string, name: string]: nothing -> string {
 def require-storage []: nothing -> nothing {
     lab wait-api
     if (lab s3-state) != "active" {
-        error make --unspanned {msg: "backup target is not running: set s3_backup_path in backup.toml, run just secrets, then just start"}
+        error make --unspanned {msg: "backup target is not running: set s3_backup_path in backup.toml, run just secrets, then just start and read its output"}
     }
     let result = (
         ^kubectl -n $NAMESPACE get backupstoragelocations.velero.io default -o "jsonpath={.status.phase}"
@@ -345,12 +346,30 @@ def backups []: nothing -> table {
     | sort-by created
 }
 
-# Lists all backups and the space the backup directory uses on the host.
+# Space used by the Velero directories of the backup target.
+def target-usage []: nothing -> table {
+    let target = (lab s3-target)
+    if ($target.location | is-empty) { return [] }
+    let dirs = (["velero/backups" "velero/kopia"] | each {|dir| $"($target.location)/($dir)" })
+    if ($target.remote | is-empty) { return (local-usage $dirs) }
+    $dirs | each {|dir|
+        # A directory that does not exist yet is no reason to fail the list.
+        let size = (try { lab rclone-remote "size" "--json" $dir | from json | get bytes | into filesize } catch { null })
+        {directory: $dir, size: $size}
+    }
+}
+
+# Space used by directories on the host, without those that do not exist.
+def local-usage [dirs: list<string>]: nothing -> table {
+    $dirs
+    | where {|dir| ($dir | is-not-empty) and ($dir | path exists) }
+    | each {|dir| {directory: $dir, size: (du $dir | get 0.physical)} }
+}
+
+# Lists all backups and the space they use on the backup target and the host.
 def "main list" []: nothing -> nothing {
     lab wait-api
     print (backups)
-    let path = (lab s3-backup-path)
-    if ($path | is-empty) or not ($path | path exists) { return }
     let archives = if (lab etcd-backup-path | is-empty) { [] } else { glob (etcd-archive "*") }
     if ($archives | is-not-empty) {
         print ($archives | each {|file|
@@ -358,13 +377,8 @@ def "main list" []: nothing -> nothing {
             {etcd_archive: ($file | path basename), size: $entry.size, modified: $entry.modified}
         })
     }
-    let usage = (
-        ["velero/backups" "velero/kopia"]
-        | each {|dir| $path | path join $dir }
-        | append (lab etcd-backup-path)
-        | where {|dir| ($dir | is-not-empty) and ($dir | path exists) }
-        | each {|dir| {directory: $dir, size: (du $dir | get 0.physical)} }
-    )
+    let usage = ((target-usage) ++ (local-usage [(lab etcd-backup-path)]))
+    if ($usage | is-empty) { return }
     print $usage
     print "Kopia stores each block once, so backups share space. Deleted backups free space only after the next repository maintenance."
 }

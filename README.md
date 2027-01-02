@@ -124,6 +124,8 @@ Edit the new files before you build the lab:
 
 - `host.tfvars`: set `pool_path`
 - `backup.toml`: set `s3_backup_path` and `etcd_backup_path`
+- `rclone.conf`: only for backups on a NAS or another remote, see
+  [Backups on a remote](#backups-on-a-remote)
 - `pki.toml`: add your age recipients for the root key, see
   [Certificates](#certificates). Without recipients, `just pki init` asks for a passphrase.
 
@@ -715,7 +717,7 @@ they survive the loss of both.
 |---|---|---|
 | Tool | libvirt, internal qcow2 snapshots | Velero in the cluster, Kopia for volumes |
 | Saves | the complete disks of all VMs | Kubernetes objects, volume contents, etcd snapshot and cluster PKI |
-| Stored in | the qcow2 files in the VM pool | `s3_backup_path` and `etcd_backup_path` on the host |
+| Stored in | the qcow2 files in the VM pool | `s3_backup_path` on the host or a remote, `etcd_backup_path` on the host |
 | Cluster during the run | shut down | running |
 | Survives `just down` | no | yes |
 | Used for | resetting after an exercise | practising disaster recovery |
@@ -728,7 +730,7 @@ again after `just reset`.
 flowchart LR
     velero["Velero and node agent<br/>in the cluster"]
     rclone["rclone serve s3<br/>10.17.3.1:9000"]
-    dir["s3_backup_path<br/>on the host"]
+    dir["s3_backup_path<br/>on the host or a remote"]
 
     velero -- "S3" --> rclone --> dir
 ```
@@ -745,6 +747,42 @@ restore and repository maintenance. It runs only while the lab runs.
 transient systemd user unit, `k8s-flightsim-s3`. `just stop` and
 `just down` stop it again. No unit file is written, and nothing is left
 after a reboot. `just status` shows its state.
+
+#### Backups on a remote
+
+rclone can pass the backups on to a NAS or another
+[rclone remote](https://rclone.org/overview/) instead of a local
+directory. The cluster does not notice: the S3 address and the S3
+credentials stay the same. Define the remote in
+`~/.config/k8s-flightsim/rclone.conf`:
+
+```ini
+[nas]
+type = sftp
+host = nas.example
+user = backup
+key_file = ~/.ssh/id_backup
+known_hosts_file = ~/.ssh/known_hosts
+```
+
+Select it in `backup.toml`:
+
+```toml
+s3_backup_rclone_remote = "nas"
+s3_backup_path = "backup/k8s-flightsim"
+```
+
+The change takes effect after `just stop` and `just start`. Existing
+backups are not moved. If the remote is missing in `rclone.conf` or not
+reachable, the cluster starts without a backup target and `just start`
+reports the reason. The lab never falls back to a local directory. The
+etcd archives always stay in `etcd_backup_path` on the host.
+
+Kopia encrypts the volume contents. The Kubernetes objects, Secrets
+included, and the database backups are stored unencrypted. On storage you
+do not control, put a [crypt remote](https://rclone.org/crypt/) in front.
+
+#### Schedule and commands
 
 Velero backs up all namespaces every 24 hours and keeps each backup for 7
 days. The system namespaces (`kube-system`, `calico-system` and others)
@@ -829,10 +867,11 @@ the XDG base directories: settings in `~/.config`, credentials in
 `~/.local/share`.
 
 ```
-~/.config/k8s-flightsim/                 settings, safe for dotfiles
+~/.config/k8s-flightsim/                 settings, safe for dotfiles except rclone.conf
   host.tfvars                            pool_path, disk_cache
   pki.toml                               age recipients for the root key
   backup.toml                            s3_backup_path (served as S3), etcd_backup_path
+  rclone.conf                            rclone remotes, can hold credentials, mode 600, not for dotfiles
 
 ~/.local/share/k8s-flightsim/            credentials, mode 700, never in dotfiles
   kubeconfig                             lab-viewer, reads only, mode 600
@@ -854,7 +893,7 @@ the XDG base directories: settings in `~/.config`, credentials in
 | File | Created by | Overwritten |
 |---|---|---|
 | `conf/*.skel.*` | the repository | with every update, they only document the defaults |
-| `~/.config/k8s-flightsim/host.tfvars`, `pki.toml`, `backup.toml` | `just init`, copied from `conf/` | never, compare them with the skeletons after an update |
+| `~/.config/k8s-flightsim/host.tfvars`, `pki.toml`, `backup.toml`, `rclone.conf` | `just init`, copied from `conf/` | never, compare them with the skeletons after an update |
 | `~/.local/share/k8s-flightsim/kubeconfig`, `kubeconfig-operator` | `just up` and `just kubeconfig-renew` (Ansible) | on every run, they are valid for 30 days |
 | `~/.local/share/k8s-flightsim/secrets/*` | `just secrets`, random on first use | never, a rebuilt cluster gets the same credentials |
 | `~/.local/share/k8s-flightsim/pki/*` | `just pki init` | never, `just pki rotate-intermediate` archives the old intermediate |
@@ -899,7 +938,8 @@ tree, so `git pull` never conflicts with them.
 |---|---|
 | `host.tfvars` | every variable in `terraform/variables.tf`: pool path, disk cache, node sizes and count, OS image |
 | `pki.toml` | age recipients and identity for the root CA key |
-| `backup.toml` | the directory served as S3 for backups, the directory of the etcd archives |
+| `backup.toml` | the directory or remote served as S3 for backups, the directory of the etcd archives |
+| `rclone.conf` | the rclone remotes that `backup.toml` can select |
 
 Ansible settings (Kubernetes, Calico and kube-vip versions, pod and service
 CIDRs) have no local override. They are the same on every host, and the
@@ -957,7 +997,7 @@ instead.
 | Area | Lab | Production |
 |---|---|---|
 | Failure domain | One workstation runs all nodes, the backup target and the monitoring | Nodes spread over racks or zones, backups and monitoring in other failure domains |
-| Backup target | `rclone serve s3` on the host, one copy ([why](#backup-target-outside-the-cluster)) | Object store in another cluster, region or provider, 3-2-1 with an offline or immutable copy |
+| Backup target | `rclone serve s3` on the host, one copy, on the host or a remote ([why](#backup-target-outside-the-cluster)) | Object store in another cluster, region or provider, 3-2-1 with an offline or immutable copy |
 | etcd backup | Only with `just backup`, stored on the host | On a schedule, stored outside the failure domain of the cluster |
 | Monitoring | Prometheus, Alertmanager and ntfy in the cluster they watch ([why](#monitoring-inside-the-cluster)) | A second Prometheus or a hosted service outside receives the `Watchdog` alert and pages when it stops |
 | Logs | Loki single binary, one local volume, 7 days | Object storage, replicated ingesters, retention set by policy and law |
@@ -987,7 +1027,8 @@ down, all nodes share one consistent state.
 A backup must not share a failure domain with what it protects. If the
 S3 endpoint ran inside the cluster, losing the cluster would take the
 backups with it, and a full restore could not be practised. The endpoint
-therefore runs on the host and stores its data outside the VM pool.
+therefore runs on the host and stores its data outside the VM pool, or
+on a [remote](#backups-on-a-remote).
 
 ### Monitoring inside the cluster
 

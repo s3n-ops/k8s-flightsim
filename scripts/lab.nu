@@ -179,7 +179,10 @@ export def start-cluster []: nothing -> nothing {
         info $"starting network (prefix)"
         virsh "net-start" (prefix) | ignore
     }
-    s3-start
+    # Without its backup target the cluster still runs, only backups fail.
+    try { s3-start } catch {|error|
+        warn $"backup target not started, backups will fail: ($error.msg)"
+    }
     info "starting control plane, then workers"
     for domain in ((control-plane-domains) ++ (worker-domains)) {
         if (domain-state $domain) != "running" {
@@ -191,7 +194,8 @@ export def start-cluster []: nothing -> nothing {
 #
 # Backup target
 #
-# rclone serves the backup directory as S3 to the cluster. It runs as a
+# rclone serves a local directory or a path on an rclone remote as S3 to
+# the cluster, always under the same address on the lab bridge. It runs as a
 # transient systemd user unit while the lab runs: start-cluster starts it,
 # stop-cluster stops it. No unit file is written, nothing survives a reboot.
 
@@ -201,20 +205,67 @@ const S3_BUCKETS = ["velero" "cnpg"]
 # Name of the transient user unit.
 export def s3-unit []: nothing -> string { $"(prefix)-s3" }
 
-# A directory from backup.toml, empty when not configured.
+# A value from backup.toml, empty when not configured.
 def backup-setting [key: string]: nothing -> string {
     let config_file_path = (config-dir | path join "backup.toml")
     if not ($config_file_path | path exists) { return "" }
-    let path = (open $config_file_path | get -o $key | default "" | str trim)
-    if ($path | is-empty) { "" } else { $path | path expand }
+    open $config_file_path | get -o $key | default "" | str trim
 }
 
-# Backup directory served as S3, empty when not configured.
-export def s3-backup-path []: nothing -> string { backup-setting "s3_backup_path" }
+# rclone configuration of the lab. The personal one of the user is not read.
+export def rclone-config-path []: nothing -> string { config-dir | path join "rclone.conf" }
+
+# What rclone serves as S3: a local directory when remote is empty, else
+# "<remote>:<path>". location is empty when nothing is configured.
+export def s3-target []: nothing -> record<remote: string, location: string> {
+    let remote = (backup-setting "s3_backup_rclone_remote")
+    let path = (backup-setting "s3_backup_path")
+    if ($remote | is-empty) {
+        if ($path | is-empty) { return {remote: "", location: ""} }
+        if not (($path starts-with "/") or ($path starts-with "~")) {
+            error make --unspanned {msg: $"backup.toml: s3_backup_path ($path) is not absolute. Without s3_backup_rclone_remote it is a local directory"}
+        }
+        return {remote: "", location: ($path | path expand)}
+    }
+    if ($path | is-empty) {
+        error make --unspanned {msg: $"backup.toml: s3_backup_rclone_remote is ($remote), but s3_backup_path is empty"}
+    }
+    {remote: $remote, location: $"($remote):($path)"}
+}
+
+# Runs rclone with the configuration of the lab. Fails fast and never asks.
+export def rclone-remote [...args: string]: nothing -> string {
+    let result = (
+        ^rclone "--config" (rclone-config-path) "--ask-password=false"
+            "--contimeout" "10s" "--timeout" "30s" "--retries" "1" "--low-level-retries" "1"
+            ...$args
+        | complete
+    )
+    if $result.exit_code != 0 {
+        error make --unspanned {msg: $"rclone ($args | str join ' ') failed: ($result.stderr | str trim)"}
+    }
+    $result.stdout
+}
+
+# Creates the buckets on the remote. Fails when the remote is not defined
+# or not reachable.
+def s3-prepare-remote [target: record<remote: string, location: string>]: nothing -> nothing {
+    let config = (rclone-config-path)
+    if not ($config | path exists) {
+        error make --unspanned {msg: $"(display-path $config) not found, just init creates it"}
+    }
+    if $"($target.remote):" not-in (rclone-remote "listremotes" | lines) {
+        error make --unspanned {msg: $"rclone remote ($target.remote) is not defined in (display-path $config)"}
+    }
+    for bucket in $S3_BUCKETS { rclone-remote "mkdir" $"($target.location)/($bucket)" | ignore }
+}
 
 # Directory of the encrypted etcd and PKI archives, empty when not
 # configured. It lies outside s3_backup_path, out of the cluster's reach.
-export def etcd-backup-path []: nothing -> string { backup-setting "etcd_backup_path" }
+export def etcd-backup-path []: nothing -> string {
+    let path = (backup-setting "etcd_backup_path")
+    if ($path | is-empty) { "" } else { $path | path expand }
+}
 
 # Settings from pki.toml (skeleton: conf/pki.skel.toml).
 export def pki-config []: nothing -> record {
@@ -256,21 +307,8 @@ export def s3-state []: nothing -> string {
     ^systemctl --user is-active (s3-unit) | complete | get stdout | str trim
 }
 
-# Starts the backup target unless it runs or is not configured.
-export def s3-start []: nothing -> nothing {
-    if (s3-state) == "active" { return }
-    let path = (s3-backup-path)
-    let secrets_path = (data-dir | path join "secrets")
-    let key_file_paths = (
-        ["velero-s3-access-key" "velero-s3-secret-key"]
-        | each {|name| $secrets_path | path join $name }
-    )
-    let rclone = (which rclone)
-    if ($path | is-empty) or ($rclone | is-empty) or ($key_file_paths | any {|file_path| not ($file_path | path exists) }) {
-        info "backup target not started: needs s3_backup_path in backup.toml, rclone and just secrets"
-        return
-    }
-    for bucket in $S3_BUCKETS { mkdir ($path | path join $bucket) }
+# Writes the S3 keys for rclone to a temporary environment file.
+def s3-env-file [secrets_path: string]: nothing -> string {
     let access_key = (open --raw ($secrets_path | path join "velero-s3-access-key") | str trim)
     let secret_key = (open --raw ($secrets_path | path join "velero-s3-secret-key") | str trim)
     # The keys reach rclone through an environment file, not the process
@@ -281,12 +319,37 @@ export def s3-start []: nothing -> nothing {
     "" | save $env_file_path
     ^chmod "600" $env_file_path
     $"RCLONE_AUTH_KEY='\"($access_key),($secret_key)\"'\n" | save --force $env_file_path
+    $env_file_path
+}
+
+# Starts the backup target unless it runs or is not configured.
+export def s3-start []: nothing -> nothing {
+    if (s3-state) == "active" { return }
+    let target = (s3-target)
+    let secrets_path = (data-dir | path join "secrets")
+    let key_file_paths = (
+        ["velero-s3-access-key" "velero-s3-secret-key"]
+        | each {|name| $secrets_path | path join $name }
+    )
+    let rclone = (which rclone)
+    if ($target.location | is-empty) or ($rclone | is-empty) or ($key_file_paths | any {|file_path| not ($file_path | path exists) }) {
+        info "backup target not started: needs s3_backup_path in backup.toml, rclone and just secrets"
+        return
+    }
+    let config_args = if ($target.remote | is-empty) {
+        for bucket in $S3_BUCKETS { mkdir ($target.location | path join $bucket) }
+        []
+    } else {
+        s3-prepare-remote $target
+        ["--config" (rclone-config-path)]
+    }
+    let env_file_path = (s3-env-file $secrets_path)
     let address = $"(host-ip):($S3_PORT)"
     let result = (
         ^systemd-run --user --collect --quiet
             $"--unit=(s3-unit)"
             $"--property=EnvironmentFile=($env_file_path)"
-            ($rclone | first | get path) "serve" "s3" $path "--addr" $address
+            ($rclone | first | get path) "serve" "s3" $target.location "--addr" $address ...$config_args
         | complete
     )
     # rclone has read the file once systemd started it.
@@ -295,7 +358,11 @@ export def s3-start []: nothing -> nothing {
     if $result.exit_code != 0 {
         error make --unspanned {msg: $"backup target did not start: ($result.stderr | str trim)"}
     }
-    info $"backup target ($path) served as S3 on http://($address)"
+    # systemd-run succeeds as soon as rclone is launched, not when it serves.
+    if (s3-state) != "active" {
+        error make --unspanned {msg: $"rclone exited, see journalctl --user -u (s3-unit)"}
+    }
+    info $"backup target ($target.location) served as S3 on http://($address)"
 }
 
 # Stops the backup target if it runs.

@@ -26,12 +26,14 @@ init:
     #!/usr/bin/env nu
     mkdir '{{ config_dir }}' '{{ data_dir }}'
     ^chmod 700 '{{ data_dir }}'
-    for pair in [[skel target]; [conf/host.skel.tfvars host.tfvars] [conf/pki.skel.toml pki.toml] [conf/backup.skel.toml backup.toml]] {
+    for pair in [[skel target]; [conf/host.skel.tfvars host.tfvars] [conf/pki.skel.toml pki.toml] [conf/backup.skel.toml backup.toml] [conf/rclone.skel.conf rclone.conf]] {
         let target = ('{{ config_dir }}' | path join $pair.target)
         if ($target | path exists) {
             print $"config exists, not touched: ($target)"
         } else {
             cp $pair.skel $target
+            # rclone.conf can hold credentials.
+            ^chmod 600 $target
             print $"created ($target) from ($pair.skel), please review it"
         }
     }

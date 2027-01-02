@@ -3,14 +3,22 @@
 # `just init` copies this file to ~/.config/k8s-flightsim/backup.toml if no
 # configuration exists there. The copy is yours: it is never overwritten.
 
-# Directory on the host that the lab serves as S3 to the cluster. Velero
-# writes into its subdirectory "velero". Put it on a different disk than
-# the VM pool, so a failed pool disk does not take the backups with it.
+# Name of a remote in rclone.conf next to this file, e.g. "nas".
+# Empty: s3_backup_path is a local directory on this host.
+s3_backup_rclone_remote = ""
+
+# Storage that the lab serves as S3 to the cluster. Velero writes into its
+# subdirectory "velero", CloudNativePG into "cnpg".
+# Without a remote: an absolute path on this host. Put it on a different
+# disk than the VM pool, so a failed pool disk does not take the backups
+# with it.
+# With a remote: the path on it, e.g. "backup/k8s-flightsim". On SFTP a
+# path without a leading slash starts in the login directory.
 s3_backup_path = ""      # e.g. "/srv/backup/k8s-flightsim/s3"
 
 # Directory for the etcd snapshots and the cluster PKI that `just backup`
 # saves, encrypted with age to the lab key from `just secrets` and to the
 # recipients in pki.toml. Keep it outside s3_backup_path: the cluster can
 # reach everything that is served as S3. Empty skips the etcd and PKI
-# backup.
+# backup. Always a local directory, s3_backup_rclone_remote does not apply.
 etcd_backup_path = ""    # e.g. "/srv/backup/k8s-flightsim/etcd"
